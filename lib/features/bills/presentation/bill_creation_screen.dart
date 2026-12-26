@@ -1,0 +1,942 @@
+import 'package:credit_ledger_app/core/database/ledger_repository.dart';
+import 'package:credit_ledger_app/core/formatting/formatters.dart';
+import 'package:credit_ledger_app/features/bills/data/bill_invoice_service.dart';
+import 'package:credit_ledger_app/features/bills/presentation/bill_preview_screen.dart';
+import 'package:credit_ledger_app/features/parties/providers/party_providers.dart';
+import 'package:credit_ledger_app/features/products/providers/product_providers.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:intl/intl.dart';
+import 'package:material_ui/material_ui.dart';
+
+class BillCreationScreen extends ConsumerStatefulWidget {
+  const BillCreationScreen({super.key});
+
+  @override
+  ConsumerState<BillCreationScreen> createState() => _BillCreationScreenState();
+}
+
+class _BillCreationScreenState extends ConsumerState<BillCreationScreen> {
+  final _formKey = GlobalKey<FormState>();
+  final _paidController = TextEditingController(text: '0');
+  final _invoiceService = BillInvoiceService();
+  final List<_BillLineEntry> _lines = [_BillLineEntry()];
+  BillType _type = BillType.order;
+  int? _selectedPartyId;
+  bool _saving = false;
+
+  @override
+  void dispose() {
+    _paidController.dispose();
+    for (final line in _lines) {
+      line.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final parties = ref.watch(partiesProvider);
+    final products = ref.watch(productsProvider);
+    return Scaffold(
+      appBar: AppBar(
+        title: const Row(
+          children: [
+            Icon(Icons.receipt_long_outlined),
+            SizedBox(width: 10),
+            Text('Create Bill'),
+          ],
+        ),
+      ),
+      body: parties.when(
+        loading: () => const Center(child: CircularProgressIndicator()),
+        error: (error, stackTrace) => _BillLoadError(
+          message: 'Could not load parties.\n$error',
+          onRetry: () {
+            ref.invalidate(partiesProvider);
+            ref.invalidate(productsProvider);
+          },
+        ),
+        data: (allParties) => products.when(
+          loading: () => const Center(child: CircularProgressIndicator()),
+          error: (error, stackTrace) => _BillLoadError(
+            message: 'Could not load products.\n$error',
+            onRetry: () => ref.invalidate(productsProvider),
+          ),
+          data: (allProducts) => _buildBillForm(allParties, allProducts),
+        ),
+      ),
+      bottomNavigationBar: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 10, 20, 12),
+          child: FilledButton.icon(
+            onPressed: _saving
+                ? null
+                : () {
+                    final partyList = parties.asData?.value;
+                    final productList = products.asData?.value;
+                    if (partyList != null && productList != null) {
+                      _saveBill(partyList, productList);
+                    }
+                  },
+            icon: _saving
+                ? const SizedBox.square(
+                    dimension: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.picture_as_pdf_outlined),
+            label: Text(_saving ? 'Saving bill...' : 'Save & Preview PDF'),
+            style: FilledButton.styleFrom(
+              minimumSize: const Size.fromHeight(52),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBillForm(
+    List<PartySummary> allParties,
+    List<ProductRecord> products,
+  ) {
+    final availableParties = allParties
+        .where(
+          (party) => _type == BillType.order
+              ? party.type != PartyType.supplier
+              : party.type != PartyType.customer,
+        )
+        .toList();
+    if (!availableParties.any((party) => party.id == _selectedPartyId)) {
+      _selectedPartyId = null;
+    }
+
+    return Form(
+      key: _formKey,
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+        children: [
+          Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 860),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SegmentedButton<BillType>(
+                    segments: const [
+                      ButtonSegment(
+                        value: BillType.order,
+                        icon: Icon(Icons.shopping_bag_outlined),
+                        label: Text('Order Bill'),
+                      ),
+                      ButtonSegment(
+                        value: BillType.purchase,
+                        icon: Icon(Icons.inventory_outlined),
+                        label: Text('Purchase Bill'),
+                      ),
+                    ],
+                    selected: {_type},
+                    onSelectionChanged: (selection) {
+                      _changeBillType(selection.first);
+                    },
+                  ),
+                  const SizedBox(height: 20),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: DropdownButtonFormField<int>(
+                          initialValue: _selectedPartyId,
+                          decoration: InputDecoration(
+                            labelText: _type == BillType.order
+                                ? 'Customer'
+                                : 'Supplier',
+                            prefixIcon: const Icon(Icons.person_outline),
+                          ),
+                          items: availableParties
+                              .map(
+                                (party) => DropdownMenuItem(
+                                  value: party.id,
+                                  child: Text(
+                                    party.phone?.trim().isNotEmpty == true
+                                        ? '${party.name} · ${party.phone}'
+                                        : party.name,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              )
+                              .toList(),
+                          onChanged: _changeParty,
+                          validator: (value) =>
+                              value == null ? 'Select a party.' : null,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      OutlinedButton.icon(
+                        onPressed: _saving ? null : _addParty,
+                        icon: const Icon(Icons.add),
+                        label: const Text('New'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 20),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        'Items',
+                        style: Theme.of(context).textTheme.titleLarge
+                            ?.copyWith(fontWeight: FontWeight.w700),
+                      ),
+                      TextButton.icon(
+                        onPressed: _saving
+                            ? null
+                            : () =>
+                                  setState(() => _lines.add(_BillLineEntry())),
+                        icon: const Icon(Icons.add),
+                        label: const Text('Add item'),
+                      ),
+                    ],
+                  ),
+                  if (products.isEmpty)
+                    const _BillInfoCard(
+                      message:
+                          'Add products in the Products tab to create a bill.',
+                    )
+                  else
+                    ..._lines.asMap().entries.map(
+                      (entry) => Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: _buildLineCard(entry.key, entry.value, products),
+                      ),
+                    ),
+                  const SizedBox(height: 8),
+                  TextFormField(
+                    controller: _paidController,
+                    keyboardType: const TextInputType.numberWithOptions(
+                      decimal: true,
+                    ),
+                    decoration: const InputDecoration(
+                      labelText: 'Paid Now',
+                      prefixIcon: Icon(Icons.payments_outlined),
+                      helperText:
+                          'Leave at 0 to record the full amount as due.',
+                    ),
+                    onChanged: (_) => setState(() {}),
+                    validator: (value) {
+                      final amount = double.tryParse(value?.trim() ?? '');
+                      if (amount == null || !amount.isFinite || amount < 0) {
+                        return 'Enter a valid nonnegative amount.';
+                      }
+                      if (_roundCurrency(amount) > _subtotal) {
+                        return 'Paid now cannot exceed the bill total.';
+                      }
+                      return null;
+                    },
+                  ),
+                  const SizedBox(height: 14),
+                  _BillTotalsCard(
+                    total: _subtotal,
+                    paid: _readPaidAmount(),
+                    due: _subtotal - _readPaidAmount(),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'A unique bill number and A4 PDF will be created when you save.',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLineCard(
+    int index,
+    _BillLineEntry line,
+    List<ProductRecord> products,
+  ) {
+    final product = _productFor(line.productId, products);
+    final lineTotal = _lineTotal(line);
+    return Card(
+      margin: EdgeInsets.zero,
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: Theme.of(context).colorScheme.outlineVariant),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: DropdownButtonFormField<int>(
+                    initialValue: line.productId,
+                    decoration: const InputDecoration(
+                      labelText: 'Product',
+                      prefixIcon: Icon(Icons.inventory_2_outlined),
+                    ),
+                    items: products
+                        .map(
+                          (item) => DropdownMenuItem(
+                            value: item.id,
+                            child: Text(
+                              item.sku?.trim().isNotEmpty == true
+                                  ? '${item.name} · ${item.sku}'
+                                  : item.name,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (productId) =>
+                        _changeProduct(line, productId, products),
+                    validator: (value) =>
+                        value == null ? 'Select a product.' : null,
+                  ),
+                ),
+                if (_lines.length > 1)
+                  IconButton(
+                    onPressed: _saving
+                        ? null
+                        : () {
+                            setState(() {
+                              _lines.removeAt(index).dispose();
+                            });
+                          },
+                    tooltip: 'Remove item',
+                    icon: const Icon(Icons.delete_outline),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: TextFormField(
+                    controller: line.quantityController,
+                    keyboardType: const TextInputType.numberWithOptions(
+                      decimal: true,
+                    ),
+                    decoration: InputDecoration(
+                      labelText: 'Quantity',
+                      suffixText: product?.unit,
+                    ),
+                    onChanged: (_) => setState(() {}),
+                    validator: (value) {
+                      final quantity = double.tryParse(value?.trim() ?? '');
+                      if (quantity == null ||
+                          !quantity.isFinite ||
+                          quantity <= 0) {
+                        return 'Enter a quantity above 0.';
+                      }
+                      return null;
+                    },
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: TextFormField(
+                    controller: line.priceController,
+                    keyboardType: const TextInputType.numberWithOptions(
+                      decimal: true,
+                    ),
+                    decoration: const InputDecoration(
+                      labelText: 'Unit price',
+                      prefixIcon: Icon(Icons.currency_rupee_rounded),
+                    ),
+                    onChanged: (_) {
+                      line.priceOverridden = true;
+                      setState(() {});
+                    },
+                    validator: (value) {
+                      final price = double.tryParse(value?.trim() ?? '');
+                      if (price == null || !price.isFinite || price < 0) {
+                        return 'Enter a valid price.';
+                      }
+                      return null;
+                    },
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  line.priceOverridden
+                      ? 'Bill-only price override'
+                      : 'Line total',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                Text(
+                  formatCurrency(lineTotal),
+                  style: Theme.of(context).textTheme.titleSmall
+                      ?.copyWith(fontWeight: FontWeight.w700),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _changeProduct(
+    _BillLineEntry line,
+    int? productId,
+    List<ProductRecord> products,
+  ) async {
+    final selectedProduct = _productFor(productId, products);
+    setState(() {
+      line.productId = productId;
+      line.priceOverridden = false;
+      line.priceController.text = '';
+    });
+    if (selectedProduct == null) {
+      return;
+    }
+    await _updateLinePrice(line, selectedProduct);
+  }
+
+  Future<void> _changeParty(int? partyId) async {
+    setState(() => _selectedPartyId = partyId);
+    final products = ref.read(productsProvider).asData?.value ?? [];
+    final selectedLines = _lines
+        .where((line) => line.productId != null && !line.priceOverridden)
+        .toList();
+    for (final line in selectedLines) {
+      final product = _productFor(line.productId, products);
+      if (product != null) {
+        await _updateLinePrice(line, product);
+      }
+    }
+  }
+
+  Future<void> _updateLinePrice(
+    _BillLineEntry line,
+    ProductRecord product,
+  ) async {
+    try {
+      final partyId = _selectedPartyId;
+      final price = partyId == null
+          ? product.defaultPrice
+          : await (await ref.read(ledgerRepositoryProvider.future))
+                .productPriceForParty(partyId: partyId, productId: product.id);
+      if (!mounted || line.productId != product.id || line.priceOverridden) {
+        return;
+      }
+      setState(() {
+        line.priceController.text = price.toStringAsFixed(2);
+      });
+    } catch (error) {
+      _showMessage('Could not load the price for ${product.name}: $error');
+    }
+  }
+
+  void _changeBillType(BillType type) {
+    setState(() {
+      _type = type;
+      final party = _selectedPartyId == null
+          ? null
+          : ref
+                .read(partiesProvider)
+                .asData
+                ?.value
+                .where((item) => item.id == _selectedPartyId)
+                .firstOrNull;
+      if (party != null &&
+          (type == BillType.order
+              ? party.type == PartyType.supplier
+              : party.type == PartyType.customer)) {
+        _selectedPartyId = null;
+      }
+    });
+    _changeParty(_selectedPartyId);
+  }
+
+  Future<void> _addParty() async {
+    final draft = await showModalBottomSheet<_QuickPartyDraft>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (context) => _QuickPartyForm(type: _type),
+    );
+    if (draft == null || !mounted) {
+      return;
+    }
+    try {
+      final repository = await ref.read(ledgerRepositoryProvider.future);
+      final id = await repository.createParty(
+        name: draft.name,
+        phone: draft.phone,
+        type: draft.type,
+        openingBalance: draft.openingBalance,
+      );
+      ref.invalidate(partiesProvider);
+      await ref.read(partiesProvider.future);
+      if (!mounted) {
+        return;
+      }
+      setState(() => _selectedPartyId = id);
+      await _changeParty(id);
+    } catch (error) {
+      _showMessage('Could not create the party: $error');
+    }
+  }
+
+  Future<void> _saveBill(
+    List<PartySummary> parties,
+    List<ProductRecord> products,
+  ) async {
+    if (_saving || !_formKey.currentState!.validate()) {
+      return;
+    }
+    final partyId = _selectedPartyId;
+    if (partyId == null) {
+      _showMessage('Select a party before saving.');
+      return;
+    }
+    final party = parties.where((item) => item.id == partyId).firstOrNull;
+    if (party == null) {
+      _showMessage('The selected party is no longer available.');
+      return;
+    }
+    final lines = <BillLine>[];
+    final invoiceLines = <BillInvoiceLine>[];
+    for (final line in _lines) {
+      final product = _productFor(line.productId, products);
+      final quantity = double.tryParse(line.quantityController.text.trim());
+      final unitPrice = double.tryParse(line.priceController.text.trim());
+      if (product == null ||
+          quantity == null ||
+          unitPrice == null ||
+          !quantity.isFinite ||
+          !unitPrice.isFinite ||
+          quantity <= 0 ||
+          unitPrice < 0) {
+        _showMessage('Complete every product line with valid values.');
+        return;
+      }
+      final lineTotal = _roundCurrency(quantity * unitPrice);
+      lines.add(
+        BillLine(
+          productId: product.id,
+          quantity: quantity,
+          unitPrice: unitPrice,
+        ),
+      );
+      invoiceLines.add(
+        BillInvoiceLine(
+          name: product.name,
+          sku: product.sku,
+          unit: product.unit,
+          quantity: quantity,
+          unitPrice: unitPrice,
+          lineTotal: lineTotal,
+        ),
+      );
+    }
+
+    final totalAmount = _roundCurrency(
+      invoiceLines.fold<double>(0, (sum, line) => sum + line.lineTotal),
+    );
+    final paidAmount = _roundCurrency(_readPaidAmount());
+    if (paidAmount > totalAmount) {
+      _showMessage('Paid now cannot exceed the bill total.');
+      return;
+    }
+    final billDate = DateTime.now();
+    final billNumber = _newBillNumber(_type, billDate);
+    final invoice = BillInvoiceData(
+      billNumber: billNumber,
+      billType: _type.name,
+      billDate: billDate,
+      partyName: party.name,
+      partyPhone: party.phone,
+      lines: invoiceLines,
+      totalAmount: totalAmount,
+      paidAmount: paidAmount,
+    );
+
+    setState(() => _saving = true);
+    SavedInvoiceFile? savedFile;
+    var billWasSaved = false;
+    var hasNegativeStock = false;
+    try {
+      final repository = await ref.read(ledgerRepositoryProvider.future);
+      savedFile = await _invoiceService.createAndSave(invoice);
+      final savedBill = await repository.saveBill(
+        BillDraft(
+          billNumber: billNumber,
+          type: _type,
+          partyId: party.id,
+          billDate: billDate,
+          lines: lines,
+          paidAmount: paidAmount,
+          pdfPath: savedFile.path,
+        ),
+      );
+      billWasSaved = true;
+      hasNegativeStock = savedBill.hasNegativeStock;
+      ref.invalidate(partiesProvider);
+      ref.invalidate(productsProvider);
+      ref.invalidate(partyLedgerProvider(party.id));
+      if (!mounted) {
+        return;
+      }
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (context) => BillPreviewScreen(
+            invoice: invoice,
+            pdfBytes: savedFile!.bytes,
+            filePath: savedFile.path,
+          ),
+        ),
+      );
+      if (hasNegativeStock && mounted) {
+        _showMessage(
+          'Bill saved. Warning: one or more products are now below zero stock.',
+        );
+      }
+    } catch (error) {
+      var message = billWasSaved
+          ? 'Bill saved, but could not open the preview: $error'
+          : 'Could not save the bill: $error';
+      if (!billWasSaved && savedFile != null) {
+        try {
+          await _invoiceService.delete(savedFile.path);
+        } catch (cleanupError) {
+          message += '\nThe generated PDF could not be removed: $cleanupError';
+        }
+      }
+      _showMessage(message);
+    } finally {
+      if (mounted) {
+        setState(() => _saving = false);
+      }
+    }
+  }
+
+  double get _subtotal {
+    return _roundCurrency(
+      _lines.fold<double>(0, (total, line) => total + _lineTotal(line)),
+    );
+  }
+
+  double _lineTotal(_BillLineEntry line) {
+    final quantity = double.tryParse(line.quantityController.text.trim());
+    final price = double.tryParse(line.priceController.text.trim());
+    if (quantity == null ||
+        price == null ||
+        !quantity.isFinite ||
+        !price.isFinite ||
+        quantity <= 0 ||
+        price < 0) {
+      return 0;
+    }
+    return _roundCurrency(quantity * price);
+  }
+
+  double _readPaidAmount() {
+    final paid = double.tryParse(_paidController.text.trim());
+    return paid != null && paid.isFinite && paid >= 0
+        ? _roundCurrency(paid)
+        : 0;
+  }
+
+  static ProductRecord? _productFor(
+    int? productId,
+    List<ProductRecord> products,
+  ) {
+    if (productId == null) {
+      return null;
+    }
+    return products.where((item) => item.id == productId).firstOrNull;
+  }
+
+  static double _roundCurrency(double value) =>
+      (value * 100).roundToDouble() / 100;
+
+  static String _newBillNumber(BillType type, DateTime date) {
+    final prefix = type == BillType.purchase ? 'PUR' : 'ORD';
+    final stamp = DateFormat('yyyyMMdd-HHmmss').format(date);
+    final micros = (date.microsecondsSinceEpoch % 1000000).toString().padLeft(
+      6,
+      '0',
+    );
+    return '$prefix-$stamp-$micros';
+  }
+
+  void _showMessage(String message) {
+    if (!mounted) {
+      return;
+    }
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
+  }
+}
+
+class _BillLineEntry {
+  int? productId;
+  bool priceOverridden = false;
+  final quantityController = TextEditingController(text: '1');
+  final priceController = TextEditingController();
+
+  void dispose() {
+    quantityController.dispose();
+    priceController.dispose();
+  }
+}
+
+class _BillLoadError extends StatelessWidget {
+  const _BillLoadError({required this.message, required this.onRetry});
+
+  final String message;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(message, textAlign: TextAlign.center),
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              onPressed: onRetry,
+              icon: const Icon(Icons.refresh),
+              label: const Text('Try again'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _BillInfoCard extends StatelessWidget {
+  const _BillInfoCard({required this.message});
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      elevation: 0,
+      child: Padding(padding: const EdgeInsets.all(16), child: Text(message)),
+    );
+  }
+}
+
+class _BillTotalsCard extends StatelessWidget {
+  const _BillTotalsCard({
+    required this.total,
+    required this.paid,
+    required this.due,
+  });
+
+  final double total;
+  final double paid;
+  final double due;
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      margin: EdgeInsets.zero,
+      color: Theme.of(context).colorScheme.primaryContainer,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          children: [
+            _totalRow(context, 'Subtotal', total),
+            const SizedBox(height: 8),
+            _totalRow(context, 'Paid now', paid),
+            const Divider(height: 20),
+            _totalRow(context, 'Balance due', due, bold: true),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _totalRow(
+    BuildContext context,
+    String label,
+    double amount, {
+    bool bold = false,
+  }) {
+    final style = Theme.of(context).textTheme.bodyLarge
+        ?.copyWith(fontWeight: bold ? FontWeight.w700 : FontWeight.w500);
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        Text(label, style: style),
+        Text(formatCurrency(amount), style: style),
+      ],
+    );
+  }
+}
+
+class _QuickPartyDraft {
+  const _QuickPartyDraft({
+    required this.name,
+    required this.type,
+    required this.openingBalance,
+    this.phone,
+  });
+
+  final String name;
+  final PartyType type;
+  final double openingBalance;
+  final String? phone;
+}
+
+class _QuickPartyForm extends StatefulWidget {
+  const _QuickPartyForm({required this.type});
+
+  final BillType type;
+
+  @override
+  State<_QuickPartyForm> createState() => _QuickPartyFormState();
+}
+
+class _QuickPartyFormState extends State<_QuickPartyForm> {
+  final _formKey = GlobalKey<FormState>();
+  final _nameController = TextEditingController();
+  final _phoneController = TextEditingController();
+  final _openingController = TextEditingController(text: '0');
+  late PartyType _partyType = _defaultPartyType;
+
+  PartyType get _defaultPartyType =>
+      widget.type == BillType.order ? PartyType.customer : PartyType.supplier;
+
+  List<PartyType> get _availableTypes => widget.type == BillType.order
+      ? const [PartyType.customer, PartyType.both]
+      : const [PartyType.supplier, PartyType.both];
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    _phoneController.dispose();
+    _openingController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        20,
+        20,
+        20,
+        MediaQuery.viewInsetsOf(context).bottom + 20,
+      ),
+      child: Form(
+        key: _formKey,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Add ${widget.type == BillType.order ? 'Customer' : 'Supplier'}',
+              style: Theme.of(context).textTheme.titleLarge,
+            ),
+            const SizedBox(height: 16),
+            TextFormField(
+              controller: _nameController,
+              autofocus: true,
+              decoration: const InputDecoration(labelText: 'Name'),
+              validator: (value) =>
+                  value?.trim().isNotEmpty == true ? null : 'Enter a name.',
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _phoneController,
+              keyboardType: TextInputType.phone,
+              decoration: const InputDecoration(labelText: 'Phone (optional)'),
+            ),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<PartyType>(
+              initialValue: _partyType,
+              decoration: const InputDecoration(labelText: 'Party type'),
+              items: _availableTypes
+                  .map(
+                    (type) => DropdownMenuItem(
+                      value: type,
+                      child: Text(_partyTypeLabel(type)),
+                    ),
+                  )
+                  .toList(),
+              onChanged: (type) {
+                if (type != null) {
+                  setState(() => _partyType = type);
+                }
+              },
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _openingController,
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+                signed: true,
+              ),
+              decoration: const InputDecoration(
+                labelText: 'Opening balance',
+                helperText: 'Positive: they owe you. Negative: you owe them.',
+              ),
+              validator: (value) {
+                final amount = double.tryParse(value?.trim() ?? '');
+                if (amount == null || !amount.isFinite) {
+                  return 'Enter a valid amount.';
+                }
+                return null;
+              },
+            ),
+            const SizedBox(height: 16),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton(
+                onPressed: _save,
+                child: const Text('Add party'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _save() {
+    if (!_formKey.currentState!.validate()) {
+      return;
+    }
+    final openingBalance = double.parse(_openingController.text.trim());
+    Navigator.of(context).pop(
+      _QuickPartyDraft(
+        name: _nameController.text.trim(),
+        phone: _phoneController.text.trim().isEmpty
+            ? null
+            : _phoneController.text.trim(),
+        type: _partyType,
+        openingBalance: openingBalance,
+      ),
+    );
+  }
+
+  static String _partyTypeLabel(PartyType type) => switch (type) {
+    PartyType.customer => 'Customer',
+    PartyType.supplier => 'Supplier',
+    PartyType.both => 'Customer & Supplier',
+  };
+}
