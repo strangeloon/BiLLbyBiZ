@@ -35,6 +35,12 @@ void main() {
         'name',
         'phone',
         'type',
+        'address_line1',
+        'address_line2',
+        'state_name',
+        'state_code',
+        'gstin',
+        'udyam_no',
         'opening_balance',
         'updated_at',
         'sync_status',
@@ -45,6 +51,8 @@ void main() {
         'name',
         'unit',
         'default_price',
+        'hsn_code',
+        'gst_rate',
         'stock_qty',
         'reorder_level',
         'updated_at',
@@ -68,8 +76,25 @@ void main() {
         'paid_amount',
         'status',
         'pdf_path',
+        'delivery_note',
+        'payment_terms',
+        'supplier_ref',
+        'other_ref',
+        'buyer_order_no',
+        'buyer_order_date',
+        'despatch_doc_no',
+        'delivery_note_date',
+        'despatched_through',
+        'destination',
+        'terms_of_delivery',
+        'subtotal',
+        'cgst_amount',
+        'sgst_amount',
+        'round_off',
+        'total_qty',
         'updated_at',
         'sync_status',
+        'is_deleted',
       ],
       'bill_items': [
         'id',
@@ -78,6 +103,10 @@ void main() {
         'qty',
         'unit_price',
         'line_total',
+        'hsn_code',
+        'gst_rate',
+        'disc_pct',
+        'is_deleted',
       ],
       'ledger_entries': [
         'id',
@@ -88,6 +117,7 @@ void main() {
         'notes',
         'created_at',
         'sync_status',
+        'is_deleted',
       ],
     };
     for (final table in expectedColumns.entries) {
@@ -181,6 +211,53 @@ void main() {
     expect(customPrices, hasLength(1));
     expect(customPrices.single.partyName, 'Customer');
     expect(customPrices.single.customPrice, 17);
+  });
+
+  test('bill records preserve party tax details and line HSN', () async {
+    final partyId = await repository.createParty(
+      name: 'WARSHI ENTERPRISE',
+      type: PartyType.customer,
+      addressLine1: '4A GJ KHAN ROAD',
+      addressLine2: 'kolkata: 700039',
+      stateName: 'west bengal, india',
+      stateCode: '19',
+      gstin: 'GSTIN-REFERENCE',
+      udyamNo: 'UDYAM-REFERENCE',
+    );
+    final productId = await repository.createProduct(
+      name: 'Dermacron Brown GG',
+      unit: 'kg',
+      defaultPrice: 765,
+      hsnCode: '32041217',
+      gstRate: 18,
+    );
+    await repository.saveBill(
+      BillDraft(
+        billNumber: '040/26-27',
+        type: BillType.order,
+        partyId: partyId,
+        billDate: DateTime(2026, 9, 4),
+        lines: [
+          BillLine(
+            productId: productId,
+            quantity: 22.5,
+            unitPrice: 765,
+            hsnCode: '32041217',
+            gstRate: 18,
+          ),
+        ],
+      ),
+    );
+
+    final bill = (await repository.listBills()).single;
+    expect(bill.partyAddressLine1, '4A GJ KHAN ROAD');
+    expect(bill.partyAddressLine2, 'kolkata: 700039');
+    expect(bill.partyStateName, 'west bengal, india');
+    expect(bill.partyStateCode, '19');
+    expect(bill.partyGstin, 'GSTIN-REFERENCE');
+    expect(bill.partyUdyamNo, 'UDYAM-REFERENCE');
+    expect(bill.lines.single.hsnCode, '32041217');
+    expect(bill.lines.single.gstRate, 18);
   });
 
   test(
@@ -357,6 +434,260 @@ void main() {
       );
     },
   );
+
+  test(
+    'order payments can be marked paid and unpaid without double counting',
+    () async {
+      final customerId = await repository.createParty(
+        name: 'Customer',
+        type: PartyType.customer,
+      );
+      final productId = await repository.createProduct(
+        name: 'Widget',
+        unit: 'kg',
+        defaultPrice: 10,
+        stockQuantity: 20,
+      );
+      final bill = await repository.saveBill(
+        BillDraft(
+          billNumber: 'O-PAY-1',
+          type: BillType.order,
+          partyId: customerId,
+          billDate: DateTime.utc(2026, 1, 1),
+          paidAmount: 25,
+          lines: [BillLine(productId: productId, quantity: 10, unitPrice: 10)],
+        ),
+      );
+
+      expect((await repository.partyBalance(customerId)).theyOweUs, 75);
+      await repository.markBillPaid(bill.id, DateTime.utc(2026, 1, 2), 'UPI');
+      expect((await repository.partyBalance(customerId)).theyOweUs, 0);
+      expect((await repository.billDetails(bill.id)).status, 'paid');
+      final activePayments = await database.query(
+        'ledger_entries',
+        columns: ['amount'],
+        where: 'reference_bill_id = ? AND entry_type = ? AND is_deleted = 0',
+        whereArgs: [bill.id, 'payment_in'],
+      );
+      expect(
+        activePayments.fold<double>(
+          0,
+          (sum, row) => sum + (row['amount'] as num).toDouble(),
+        ),
+        100,
+      );
+
+      await repository.markBillUnpaid(bill.id);
+      expect((await repository.partyBalance(customerId)).theyOweUs, 100);
+      expect((await repository.billDetails(bill.id)).status, 'unpaid');
+      expect(
+        Sqflite.firstIntValue(
+          await database.rawQuery(
+            "SELECT COUNT(*) FROM ledger_entries "
+            "WHERE reference_bill_id = ? AND entry_type = 'payment_in' "
+            "AND is_deleted = 0",
+            [bill.id],
+          ),
+        ),
+        0,
+      );
+    },
+  );
+
+  test(
+    'partial bill payments increase khata payment total and status',
+    () async {
+      final supplierId = await repository.createParty(
+        name: 'Supplier',
+        type: PartyType.supplier,
+      );
+      final productId = await repository.createProduct(
+        name: 'Widget',
+        unit: 'each',
+        defaultPrice: 50,
+        stockQuantity: 0,
+      );
+      final bill = await repository.saveBill(
+        BillDraft(
+          billNumber: 'P-PART-1',
+          type: BillType.purchase,
+          partyId: supplierId,
+          billDate: DateTime.utc(2026, 1, 1),
+          lines: [BillLine(productId: productId, quantity: 2, unitPrice: 50)],
+        ),
+      );
+
+      await repository.recordBillPayment(
+        billId: bill.id,
+        amount: 35,
+        paymentDate: DateTime.utc(2026, 1, 2),
+        mode: 'Cash',
+      );
+
+      expect((await repository.partyBalance(supplierId)).weOweThem, 65);
+      expect((await repository.billDetails(bill.id)).status, 'partially_paid');
+      expect((await repository.billDetails(bill.id)).paidAmount, 35);
+    },
+  );
+
+  test('editing bill lines atomically updates stock and khata', () async {
+    final customerId = await repository.createParty(
+      name: 'Customer',
+      type: PartyType.customer,
+    );
+    final firstProductId = await repository.createProduct(
+      name: 'First',
+      unit: 'each',
+      defaultPrice: 10,
+      stockQuantity: 10,
+    );
+    final secondProductId = await repository.createProduct(
+      name: 'Second',
+      unit: 'each',
+      defaultPrice: 20,
+      stockQuantity: 3,
+    );
+    final bill = await repository.saveBill(
+      BillDraft(
+        billNumber: 'O-EDIT-1',
+        type: BillType.order,
+        partyId: customerId,
+        billDate: DateTime.utc(2026, 1, 1),
+        paidAmount: 5,
+        lines: [
+          BillLine(productId: firstProductId, quantity: 3, unitPrice: 10),
+        ],
+      ),
+    );
+
+    await repository.updateBill(
+      billId: bill.id,
+      billNumber: 'O-EDIT-2',
+      billDate: DateTime.utc(2026, 1, 2),
+      partyId: customerId,
+      lines: [BillLine(productId: secondProductId, quantity: 1, unitPrice: 20)],
+    );
+
+    final updatedBill = await repository.billDetails(bill.id);
+    expect(updatedBill.billNumber, 'O-EDIT-2');
+    expect(updatedBill.totalAmount, 20);
+    expect(updatedBill.paidAmount, 5);
+    expect(updatedBill.lines.single.productId, secondProductId);
+    expect((await repository.partyBalance(customerId)).theyOweUs, 15);
+    final stocks = await repository.listProducts();
+    expect(
+      stocks
+          .firstWhere((product) => product.id == firstProductId)
+          .stockQuantity,
+      10,
+    );
+    expect(
+      stocks
+          .firstWhere((product) => product.id == secondProductId)
+          .stockQuantity,
+      2,
+    );
+
+    await expectLater(
+      repository.updateBill(
+        billId: bill.id,
+        billNumber: 'O-EDIT-INVALID',
+        billDate: DateTime.utc(2026, 1, 3),
+        partyId: customerId,
+        lines: [
+          BillLine(productId: secondProductId, quantity: 1, unitPrice: 4),
+        ],
+      ),
+      throwsA(isA<ArgumentError>()),
+    );
+    expect((await repository.billDetails(bill.id)).totalAmount, 20);
+    expect((await repository.partyBalance(customerId)).theyOweUs, 15);
+  });
+
+  test('deleting a purchase restores stock and payable khata', () async {
+    final supplierId = await repository.createParty(
+      name: 'Supplier',
+      type: PartyType.supplier,
+    );
+    final productId = await repository.createProduct(
+      name: 'Widget',
+      unit: 'kg',
+      defaultPrice: 12,
+      stockQuantity: 4,
+    );
+    final beforeBalance = await repository.partyBalance(supplierId);
+    final purchase = await repository.saveBill(
+      BillDraft(
+        billNumber: 'P-DELETE-1',
+        type: BillType.purchase,
+        partyId: supplierId,
+        billDate: DateTime.utc(2026, 1, 1),
+        lines: [BillLine(productId: productId, quantity: 3, unitPrice: 12)],
+      ),
+    );
+    expect((await repository.listProducts()).single.stockQuantity, 7);
+    expect((await repository.partyBalance(supplierId)).weOweThem, 36);
+
+    final result = await repository.deleteBillAndReverse(purchase.id);
+
+    expect(result.hadNegativeStock, isFalse);
+    expect(result.balanceReversed, 36);
+    expect((await repository.listProducts()).single.stockQuantity, 4);
+    expect(
+      (await repository.partyBalance(supplierId)).weOweThem,
+      beforeBalance.weOweThem,
+    );
+    expect(await repository.listBills(), isEmpty);
+    final billRow = (await database.query(
+      'bills',
+      columns: ['is_deleted'],
+      where: 'id = ?',
+      whereArgs: [purchase.id],
+    )).single;
+    expect(billRow['is_deleted'], 1);
+  });
+
+  test('deleting an order restores stock and receivable khata', () async {
+    final customerId = await repository.createParty(
+      name: 'Customer',
+      type: PartyType.customer,
+    );
+    final productId = await repository.createProduct(
+      name: 'Widget',
+      unit: 'each',
+      defaultPrice: 20,
+      stockQuantity: 9,
+    );
+    final order = await repository.saveBill(
+      BillDraft(
+        billNumber: 'O-DELETE-1',
+        type: BillType.order,
+        partyId: customerId,
+        billDate: DateTime.utc(2026, 1, 1),
+        paidAmount: 10,
+        lines: [BillLine(productId: productId, quantity: 4, unitPrice: 20)],
+      ),
+    );
+    expect((await repository.listProducts()).single.stockQuantity, 5);
+    expect((await repository.partyBalance(customerId)).theyOweUs, 70);
+
+    final result = await repository.deleteBillAndReverse(order.id);
+
+    expect(result.hadNegativeStock, isFalse);
+    expect(result.balanceReversed, 70);
+    expect((await repository.listProducts()).single.stockQuantity, 9);
+    expect((await repository.partyBalance(customerId)).theyOweUs, 0);
+    expect(await repository.listBills(), isEmpty);
+    expect(
+      Sqflite.firstIntValue(
+        await database.rawQuery(
+          'SELECT COUNT(*) FROM bill_items WHERE bill_id = ? AND is_deleted = 0',
+          [order.id],
+        ),
+      ),
+      0,
+    );
+  });
 
   test('records and lists general expenses newest first', () async {
     await repository.recordExpense(amount: 50, notes: 'Rent');

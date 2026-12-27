@@ -1,6 +1,7 @@
 import 'package:credit_ledger_app/core/app.dart';
 import 'package:credit_ledger_app/core/database/ledger_repository.dart';
 import 'package:credit_ledger_app/features/ledger/providers/expense_providers.dart';
+import 'package:credit_ledger_app/features/bills/providers/bill_providers.dart';
 import 'package:credit_ledger_app/features/parties/providers/party_providers.dart';
 import 'package:credit_ledger_app/features/products/providers/product_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -212,6 +213,8 @@ void main() {
     expect(find.text('Current stock'), findsOneWidget);
     expect(find.text('Reorder level'), findsOneWidget);
     expect(find.text('Default price'), findsOneWidget);
+    expect(find.text('HSN/SAC code'), findsOneWidget);
+    expect(find.text('GST rate (%)'), findsOneWidget);
   });
 
   testWidgets('Bills tab exposes order and purchase bill creation', (
@@ -255,13 +258,106 @@ void main() {
     expect(find.text('Create Bill'), findsOneWidget);
     expect(find.text('Order Bill'), findsOneWidget);
     expect(find.text('Purchase Bill'), findsOneWidget);
+    expect(find.text('Invoice No.'), findsOneWidget);
+    expect(find.text('HSN/SAC'), findsOneWidget);
+    expect(find.text('GST %'), findsOneWidget);
+    expect(find.text('Disc %'), findsOneWidget);
     expect(
       find.text(
-        'A unique bill number and A4 PDF will be created when you save.',
+        'The invoice number, date, and tax details are saved with the bill.',
       ),
       findsOneWidget,
     );
   });
+
+  testWidgets(
+    'Bills history shows searchable bill totals and detail controls',
+    (tester) async {
+      final bill = BillRecord(
+        id: 8,
+        billNumber: 'ORD-TEST-008',
+        type: BillType.order,
+        partyId: 1,
+        partyName: 'Asha Customer',
+        partyPhone: null,
+        billDate: DateTime.utc(2026, 1, 2),
+        totalAmount: 100,
+        paidAmount: 30,
+        status: 'partially_paid',
+        pdfPath: null,
+        lines: [
+          BillItemRecord(
+            productId: 4,
+            productName: 'Widget',
+            sku: 'W-1',
+            unit: 'kg',
+            quantity: 2,
+            unitPrice: 50,
+            lineTotal: 100,
+            currentStock: 8,
+          ),
+        ],
+      );
+      final purchaseBill = BillRecord(
+        id: 9,
+        billNumber: 'PUR-TEST-009',
+        type: BillType.purchase,
+        partyId: 2,
+        partyName: 'Bright Supplier',
+        partyPhone: null,
+        billDate: DateTime.utc(2026, 1, 3),
+        totalAmount: 80,
+        paidAmount: 80,
+        status: 'paid',
+        pdfPath: null,
+        lines: bill.lines,
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            billsProvider.overrideWithValue(AsyncData([bill, purchaseBill])),
+            partiesProvider.overrideWithValue(
+              const AsyncData<List<PartySummary>>([]),
+            ),
+          ],
+          child: const CreditLedgerApp(),
+        ),
+      );
+      await tester.tap(find.text('Bills').last);
+      await pumpFrames(tester);
+      await tester.tap(find.text('All Bills'));
+      await pumpFrames(tester);
+
+      expect(find.text('ORD-TEST-008'), findsOneWidget);
+      expect(find.text('PUR-TEST-009'), findsOneWidget);
+      await tester.enterText(
+        find
+            .byWidgetPredicate(
+              (widget) => widget.runtimeType.toString() == 'TextField',
+            )
+            .first,
+        'Asha Customer',
+      );
+      await tester.pump();
+      expect(find.text('ORD-TEST-008'), findsOneWidget);
+      expect(find.text('PUR-TEST-009'), findsNothing);
+      await tester.tap(find.byTooltip('Clear search'));
+      await tester.pump();
+
+      expect(find.text('Asha Customer'), findsOneWidget);
+      expect(find.text('Partial'), findsNWidgets(2));
+      expect(find.text('Total'), findsNWidgets(2));
+      expect(find.text('Paid'), findsNWidgets(4));
+      expect(find.text('Due'), findsNWidgets(2));
+
+      await tester.tap(find.text('ORD-TEST-008'));
+      await pumpFrames(tester);
+      expect(find.text('View / Share PDF'), findsOneWidget);
+      expect(find.text('Record Partial Payment'), findsOneWidget);
+      expect(find.text('Edit Bill'), findsOneWidget);
+      expect(find.text('Delete Bill'), findsOneWidget);
+    },
+  );
 
   testWidgets('Expenses tab offers categorized expense entry', (tester) async {
     await tester.pumpWidget(
@@ -290,7 +386,9 @@ void main() {
     expect(find.text('Save expense'), findsOneWidget);
   });
 
-  testWidgets('Sync tab explains that cloud sync is optional', (tester) async {
+  testWidgets('Settings tab explains that cloud sync is optional', (
+    tester,
+  ) async {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
@@ -302,7 +400,7 @@ void main() {
       ),
     );
 
-    await tester.tap(find.text('Sync').last);
+    await tester.tap(find.text('Settings').last);
     await pumpFrames(tester);
 
     expect(find.text('Cloud Sync'), findsOneWidget);

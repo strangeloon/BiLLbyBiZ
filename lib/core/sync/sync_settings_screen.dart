@@ -2,7 +2,9 @@ import 'dart:async';
 
 import 'package:credit_ledger_app/core/sync/supabase_config.dart';
 import 'package:credit_ledger_app/core/sync/sync_providers.dart';
+import 'package:credit_ledger_app/core/database/ledger_repository.dart';
 import 'package:credit_ledger_app/features/ledger/providers/expense_providers.dart';
+import 'package:credit_ledger_app/features/settings/providers/business_settings_provider.dart';
 import 'package:credit_ledger_app/features/parties/providers/party_providers.dart';
 import 'package:credit_ledger_app/features/products/providers/product_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -56,9 +58,9 @@ class _SyncSettingsScreenState extends ConsumerState<SyncSettingsScreen> {
       appBar: AppBar(
         title: const Row(
           children: [
-            Icon(Icons.cloud_sync_outlined),
+            Icon(Icons.settings_outlined),
             SizedBox(width: 10),
-            Text('Cloud Sync'),
+            Text('Settings'),
           ],
         ),
       ),
@@ -71,6 +73,13 @@ class _SyncSettingsScreenState extends ConsumerState<SyncSettingsScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  const _BusinessSettingsCard(),
+                  const SizedBox(height: 20),
+                  Text(
+                    'Cloud Sync',
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                  const SizedBox(height: 10),
                   const _SyncInfoCard(),
                   const SizedBox(height: 16),
                   if (!SupabaseConfig.isConfigured)
@@ -313,6 +322,195 @@ class _SyncSettingsScreenState extends ConsumerState<SyncSettingsScreen> {
         ref.invalidate(productsProvider);
         ref.invalidate(expensesProvider);
         setState(() => _syncBusy = false);
+      }
+    }
+  }
+}
+
+class _BusinessSettingsCard extends ConsumerWidget {
+  const _BusinessSettingsCard();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final settings = ref.watch(businessSettingsProvider);
+    return settings.when(
+      loading: () => const Card(
+        child: Padding(
+          padding: EdgeInsets.all(18),
+          child: Center(child: CircularProgressIndicator()),
+        ),
+      ),
+      error: (error, stackTrace) => Card(
+        child: Padding(
+          padding: const EdgeInsets.all(18),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Could not load business details: $error'),
+              TextButton(
+                onPressed: () => ref.invalidate(businessSettingsProvider),
+                child: const Text('Retry'),
+              ),
+            ],
+          ),
+        ),
+      ),
+      data: (value) => _BusinessSettingsForm(settings: value),
+    );
+  }
+}
+
+class _BusinessSettingsForm extends ConsumerStatefulWidget {
+  const _BusinessSettingsForm({required this.settings});
+
+  final BusinessSettings settings;
+
+  @override
+  ConsumerState<_BusinessSettingsForm> createState() =>
+      _BusinessSettingsFormState();
+}
+
+class _BusinessSettingsFormState
+    extends ConsumerState<_BusinessSettingsForm> {
+  late final _formKey = GlobalKey<FormState>();
+  late final _nameController = TextEditingController(
+    text: widget.settings.name,
+  );
+  late final _address1Controller = TextEditingController(
+    text: widget.settings.addressLine1,
+  );
+  late final _address2Controller = TextEditingController(
+    text: widget.settings.addressLine2,
+  );
+  late final _stateController = TextEditingController(
+    text: widget.settings.stateName,
+  );
+  late final _stateCodeController = TextEditingController(
+    text: widget.settings.stateCode,
+  );
+  late final _gstinController = TextEditingController(
+    text: widget.settings.gstin,
+  );
+  late final _udyamController = TextEditingController(
+    text: widget.settings.udyamNo,
+  );
+  bool _saving = false;
+  String? _message;
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    _address1Controller.dispose();
+    _address2Controller.dispose();
+    _stateController.dispose();
+    _stateCodeController.dispose();
+    _gstinController.dispose();
+    _udyamController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      elevation: 0,
+      child: Padding(
+        padding: const EdgeInsets.all(18),
+        child: Form(
+          key: _formKey,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Business Invoice Details',
+                style: Theme.of(context).textTheme.titleMedium
+                    ?.copyWith(fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 12),
+              _field(_nameController, 'Business name', required: true),
+              _field(_address1Controller, 'Address line 1'),
+              _field(_address2Controller, 'Address line 2'),
+              Row(
+                children: [
+                  Expanded(child: _field(_stateController, 'State')),
+                  const SizedBox(width: 10),
+                  Expanded(child: _field(_stateCodeController, 'State code')),
+                ],
+              ),
+              _field(_gstinController, 'GSTIN/UIN'),
+              _field(_udyamController, 'Udyam number (optional)'),
+              if (_message != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(_message!),
+                ),
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                  onPressed: _saving ? null : _save,
+                  child: Text(_saving ? 'Saving…' : 'Save business details'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _field(
+    TextEditingController controller,
+    String label, {
+    bool required = false,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: TextFormField(
+        controller: controller,
+        decoration: InputDecoration(labelText: label),
+        validator: required
+            ? (value) => value?.trim().isNotEmpty == true
+                  ? null
+                  : '$label is required.'
+            : null,
+      ),
+    );
+  }
+
+  Future<void> _save() async {
+    if (!_formKey.currentState!.validate()) {
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _message = null;
+    });
+    try {
+      final repository = await ref.read(ledgerRepositoryProvider.future);
+      await repository.saveBusinessSettings(
+        BusinessSettings(
+          name: _nameController.text,
+          addressLine1: _address1Controller.text,
+          addressLine2: _address2Controller.text,
+          stateName: _stateController.text,
+          stateCode: _stateCodeController.text,
+          gstin: _gstinController.text,
+          udyamNo: _udyamController.text,
+        ),
+      );
+      ref.invalidate(businessSettingsProvider);
+      if (mounted) {
+        setState(() {
+          _saving = false;
+          _message = 'Business invoice details saved.';
+        });
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _saving = false;
+          _message = 'Could not save business details: $error';
+        });
       }
     }
   }

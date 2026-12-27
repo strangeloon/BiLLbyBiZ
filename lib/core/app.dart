@@ -1,7 +1,7 @@
 import 'package:credit_ledger_app/core/constants/app_constants.dart';
 import 'package:credit_ledger_app/core/sync/sync_settings_screen.dart';
 import 'package:credit_ledger_app/core/theme/app_theme.dart';
-import 'package:credit_ledger_app/features/bills/presentation/bill_creation_screen.dart';
+import 'package:credit_ledger_app/features/bills/presentation/bills_screen.dart';
 import 'package:credit_ledger_app/features/ledger/presentation/expenses_screen.dart';
 import 'package:credit_ledger_app/features/parties/presentation/parties_dashboard_screen.dart';
 import 'package:credit_ledger_app/features/products/presentation/products_inventory_screen.dart';
@@ -26,7 +26,7 @@ class _CreditLedgerAppState extends State<CreditLedgerApp> {
         body: switch (_selectedIndex) {
           0 => const PartiesDashboardScreen(),
           1 => const ProductsInventoryScreen(),
-          2 => const BillCreationScreen(),
+          2 => const BillsScreen(),
           3 => const ExpensesScreen(),
           _ => const SyncSettingsScreen(),
         },
@@ -57,9 +57,9 @@ class _CreditLedgerAppState extends State<CreditLedgerApp> {
               label: 'Expenses',
             ),
             NavigationDestination(
-              icon: Icon(Icons.cloud_sync_outlined),
-              selectedIcon: Icon(Icons.cloud_sync),
-              label: 'Sync',
+              icon: Icon(Icons.settings_outlined),
+              selectedIcon: Icon(Icons.settings),
+              label: 'Settings',
             ),
           ],
         ),

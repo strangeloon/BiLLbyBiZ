@@ -385,6 +385,8 @@ class _ProductFormSheetState extends ConsumerState<_ProductFormSheet> {
   late final TextEditingController _stockController;
   late final TextEditingController _reorderController;
   late final TextEditingController _priceController;
+  late final TextEditingController _hsnController;
+  late final TextEditingController _gstController;
   bool _saving = false;
 
   @override
@@ -403,6 +405,10 @@ class _ProductFormSheetState extends ConsumerState<_ProductFormSheet> {
     _priceController = TextEditingController(
       text: product == null ? '' : _formatQuantity(product.defaultPrice),
     );
+    _hsnController = TextEditingController(text: product?.hsnCode ?? '');
+    _gstController = TextEditingController(
+      text: product == null ? '18' : _formatQuantity(product.gstRate),
+    );
   }
 
   @override
@@ -413,6 +419,8 @@ class _ProductFormSheetState extends ConsumerState<_ProductFormSheet> {
     _stockController.dispose();
     _reorderController.dispose();
     _priceController.dispose();
+    _hsnController.dispose();
+    _gstController.dispose();
     super.dispose();
   }
 
@@ -508,6 +516,28 @@ class _ProductFormSheetState extends ConsumerState<_ProductFormSheet> {
                 nonnegative: true,
                 prefixIcon: Icons.currency_rupee_rounded,
               ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextFormField(
+                      controller: _hsnController,
+                      decoration: const InputDecoration(
+                        labelText: 'HSN/SAC code',
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: _numberField(
+                      controller: _gstController,
+                      label: 'GST rate (%)',
+                      nonnegative: true,
+                      maximum: 100,
+                    ),
+                  ),
+                ],
+              ),
               const SizedBox(height: 20),
               SizedBox(
                 width: double.infinity,
@@ -535,6 +565,7 @@ class _ProductFormSheetState extends ConsumerState<_ProductFormSheet> {
     required String label,
     bool nonnegative = false,
     bool allowNegative = false,
+    double? maximum,
     IconData? prefixIcon,
   }) {
     return TextFormField(
@@ -553,6 +584,9 @@ class _ProductFormSheetState extends ConsumerState<_ProductFormSheet> {
           return 'Enter a valid number.';
         }
         if (nonnegative && number < 0) return 'Must be zero or more.';
+        if (maximum != null && number > maximum) {
+          return 'Must be $maximum or less.';
+        }
         return null;
       },
     );
@@ -569,6 +603,8 @@ class _ProductFormSheetState extends ConsumerState<_ProductFormSheet> {
       final stockQuantity = double.parse(_stockController.text.trim());
       final reorderLevel = double.parse(_reorderController.text.trim());
       final defaultPrice = double.parse(_priceController.text.trim());
+      final hsnCode = _hsnController.text.trim();
+      final gstRate = double.parse(_gstController.text.trim());
       final product = widget.product;
       if (product == null) {
         await repository.createProduct(
@@ -578,6 +614,8 @@ class _ProductFormSheetState extends ConsumerState<_ProductFormSheet> {
           stockQuantity: stockQuantity,
           reorderLevel: reorderLevel,
           defaultPrice: defaultPrice,
+          hsnCode: hsnCode.isEmpty ? null : hsnCode,
+          gstRate: gstRate,
         );
       } else {
         await repository.updateProduct(
@@ -588,6 +626,8 @@ class _ProductFormSheetState extends ConsumerState<_ProductFormSheet> {
           stockQuantity: stockQuantity,
           reorderLevel: reorderLevel,
           defaultPrice: defaultPrice,
+          hsnCode: hsnCode.isEmpty ? null : hsnCode,
+          gstRate: gstRate,
         );
       }
       if (mounted) Navigator.of(context).pop(true);

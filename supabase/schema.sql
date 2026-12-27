@@ -10,6 +10,12 @@ CREATE TABLE IF NOT EXISTS public.parties (
   name text NOT NULL,
   phone text,
   type text NOT NULL CHECK (type IN ('customer', 'supplier', 'both')),
+  address_line1 text,
+  address_line2 text,
+  state_name text,
+  state_code text,
+  gstin text,
+  udyam_no text,
   opening_balance double precision NOT NULL DEFAULT 0,
   updated_at timestamptz NOT NULL,
   sync_status text NOT NULL DEFAULT 'synced'
@@ -26,6 +32,8 @@ CREATE TABLE IF NOT EXISTS public.products (
   name text NOT NULL,
   unit text NOT NULL,
   default_price double precision NOT NULL CHECK (default_price >= 0),
+  hsn_code text,
+  gst_rate double precision NOT NULL DEFAULT 18.0 CHECK (gst_rate >= 0),
   stock_qty double precision NOT NULL DEFAULT 0,
   stock_baseline double precision NOT NULL DEFAULT 0,
   reorder_level double precision NOT NULL DEFAULT 0 CHECK (reorder_level >= 0),
@@ -70,7 +78,24 @@ CREATE TABLE IF NOT EXISTS public.bills (
   paid_amount double precision NOT NULL CHECK (paid_amount >= 0),
   status text NOT NULL,
   pdf_path text,
+  delivery_note text,
+  payment_terms text,
+  supplier_ref text,
+  other_ref text,
+  buyer_order_no text,
+  buyer_order_date date,
+  despatch_doc_no text,
+  delivery_note_date date,
+  despatched_through text,
+  destination text,
+  terms_of_delivery text,
+  subtotal double precision NOT NULL DEFAULT 0,
+  cgst_amount double precision NOT NULL DEFAULT 0,
+  sgst_amount double precision NOT NULL DEFAULT 0,
+  round_off double precision NOT NULL DEFAULT 0,
+  total_qty double precision NOT NULL DEFAULT 0,
   updated_at timestamptz NOT NULL,
+  is_deleted boolean NOT NULL DEFAULT false,
   sync_status text NOT NULL DEFAULT 'synced'
     CHECK (sync_status IN ('pending', 'synced')),
   synced_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
@@ -90,6 +115,10 @@ CREATE TABLE IF NOT EXISTS public.bill_items (
   qty double precision NOT NULL CHECK (qty > 0),
   unit_price double precision NOT NULL CHECK (unit_price >= 0),
   line_total double precision NOT NULL CHECK (line_total >= 0),
+  hsn_code text,
+  gst_rate double precision NOT NULL DEFAULT 0 CHECK (gst_rate >= 0),
+  disc_pct double precision NOT NULL DEFAULT 0 CHECK (disc_pct >= 0 AND disc_pct <= 100),
+  is_deleted boolean NOT NULL DEFAULT false,
   synced_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
   PRIMARY KEY (owner_id, origin_device_id, id),
   FOREIGN KEY (owner_id, bill_origin_device_id, bill_id)
@@ -118,6 +147,7 @@ CREATE TABLE IF NOT EXISTS public.ledger_entries (
   bill_origin_device_id uuid,
   notes text,
   created_at timestamptz NOT NULL,
+  is_deleted boolean NOT NULL DEFAULT false,
   sync_status text NOT NULL DEFAULT 'synced'
     CHECK (sync_status IN ('pending', 'synced')),
   synced_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
@@ -129,6 +159,45 @@ CREATE TABLE IF NOT EXISTS public.ledger_entries (
   CHECK ((party_id IS NULL) = (party_origin_device_id IS NULL)),
   CHECK ((reference_bill_id IS NULL) = (bill_origin_device_id IS NULL))
 );
+
+ALTER TABLE public.parties
+  ADD COLUMN IF NOT EXISTS address_line1 text,
+  ADD COLUMN IF NOT EXISTS address_line2 text,
+  ADD COLUMN IF NOT EXISTS state_name text,
+  ADD COLUMN IF NOT EXISTS state_code text,
+  ADD COLUMN IF NOT EXISTS gstin text,
+  ADD COLUMN IF NOT EXISTS udyam_no text;
+ALTER TABLE public.products
+  ADD COLUMN IF NOT EXISTS hsn_code text,
+  ADD COLUMN IF NOT EXISTS gst_rate double precision NOT NULL DEFAULT 18.0;
+ALTER TABLE public.bills
+  ADD COLUMN IF NOT EXISTS delivery_note text,
+  ADD COLUMN IF NOT EXISTS payment_terms text,
+  ADD COLUMN IF NOT EXISTS supplier_ref text,
+  ADD COLUMN IF NOT EXISTS other_ref text,
+  ADD COLUMN IF NOT EXISTS buyer_order_no text,
+  ADD COLUMN IF NOT EXISTS buyer_order_date date,
+  ADD COLUMN IF NOT EXISTS despatch_doc_no text,
+  ADD COLUMN IF NOT EXISTS delivery_note_date date,
+  ADD COLUMN IF NOT EXISTS despatched_through text,
+  ADD COLUMN IF NOT EXISTS destination text,
+  ADD COLUMN IF NOT EXISTS terms_of_delivery text,
+  ADD COLUMN IF NOT EXISTS subtotal double precision NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS cgst_amount double precision NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS sgst_amount double precision NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS round_off double precision NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS total_qty double precision NOT NULL DEFAULT 0;
+ALTER TABLE public.bill_items
+  ADD COLUMN IF NOT EXISTS hsn_code text,
+  ADD COLUMN IF NOT EXISTS gst_rate double precision NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS disc_pct double precision NOT NULL DEFAULT 0;
+
+ALTER TABLE public.bills
+  ADD COLUMN IF NOT EXISTS is_deleted boolean NOT NULL DEFAULT false;
+ALTER TABLE public.bill_items
+  ADD COLUMN IF NOT EXISTS is_deleted boolean NOT NULL DEFAULT false;
+ALTER TABLE public.ledger_entries
+  ADD COLUMN IF NOT EXISTS is_deleted boolean NOT NULL DEFAULT false;
 
 CREATE INDEX IF NOT EXISTS idx_parties_owner_name
   ON public.parties (owner_id, name);
@@ -211,6 +280,8 @@ BEGIN
     WHERE item.owner_id = product.owner_id
       AND item.product_origin_device_id = product.origin_device_id
       AND item.product_id = product.id
+      AND item.is_deleted = false
+      AND bill.is_deleted = false
   ), 0)
   WHERE product.owner_id = p_owner_id
     AND product.origin_device_id = p_origin_device_id
@@ -240,6 +311,8 @@ BEGIN
     WHERE item.owner_id = NEW.owner_id
       AND item.product_origin_device_id = NEW.origin_device_id
       AND item.product_id = NEW.id
+      AND item.is_deleted = false
+      AND bill.is_deleted = false
   ), 0);
   RETURN NEW;
 END;

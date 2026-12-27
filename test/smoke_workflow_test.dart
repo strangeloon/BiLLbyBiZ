@@ -88,11 +88,11 @@ void main() {
         ],
       ),
     );
-    expect(order.totalAmount, 25.5);
+    expect(order.totalAmount, 26);
     expect(order.status, 'partially_paid');
     expect((await _stockFor(database, orderProductId)).toDouble(), 17);
     final customerBalance = await repository.partyBalance(customerId);
-    expect(customerBalance.theyOweUs, 115.5);
+    expect(customerBalance.theyOweUs, 116);
     expect(customerBalance.weOweThem, 0);
 
     final orderPdf = await BillInvoiceService().buildPdf(

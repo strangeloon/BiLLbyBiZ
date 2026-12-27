@@ -455,6 +455,12 @@ class _AddPartySheetState extends ConsumerState<_AddPartySheet> {
   final _formKey = GlobalKey<FormState>();
   final _nameController = TextEditingController();
   final _phoneController = TextEditingController();
+  final _address1Controller = TextEditingController();
+  final _address2Controller = TextEditingController();
+  final _stateController = TextEditingController();
+  final _stateCodeController = TextEditingController();
+  final _gstinController = TextEditingController();
+  final _udyamController = TextEditingController();
   final _openingBalanceController = TextEditingController(text: '0');
   PartyType _type = PartyType.customer;
   bool _saving = false;
@@ -463,6 +469,12 @@ class _AddPartySheetState extends ConsumerState<_AddPartySheet> {
   void dispose() {
     _nameController.dispose();
     _phoneController.dispose();
+    _address1Controller.dispose();
+    _address2Controller.dispose();
+    _stateController.dispose();
+    _stateCodeController.dispose();
+    _gstinController.dispose();
+    _udyamController.dispose();
     _openingBalanceController.dispose();
     super.dispose();
   }
@@ -525,6 +537,48 @@ class _AddPartySheetState extends ConsumerState<_AddPartySheet> {
                 decoration: const InputDecoration(
                   labelText: 'Phone (optional)',
                   prefixIcon: Icon(Icons.phone_outlined),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _address1Controller,
+                decoration: const InputDecoration(labelText: 'Address line 1'),
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _address2Controller,
+                decoration: const InputDecoration(labelText: 'Address line 2'),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextFormField(
+                      controller: _stateController,
+                      decoration: const InputDecoration(labelText: 'State'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: TextFormField(
+                      controller: _stateCodeController,
+                      decoration: const InputDecoration(
+                        labelText: 'State code',
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _gstinController,
+                decoration: const InputDecoration(labelText: 'GSTIN/UIN'),
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _udyamController,
+                decoration: const InputDecoration(
+                  labelText: 'Udyam number (optional)',
                 ),
               ),
               const SizedBox(height: 12),
@@ -603,6 +657,12 @@ class _AddPartySheetState extends ConsumerState<_AddPartySheet> {
         phone: _phoneController.text.trim().isEmpty
             ? null
             : _phoneController.text.trim(),
+        addressLine1: _nullableText(_address1Controller.text),
+        addressLine2: _nullableText(_address2Controller.text),
+        stateName: _nullableText(_stateController.text),
+        stateCode: _nullableText(_stateCodeController.text),
+        gstin: _nullableText(_gstinController.text),
+        udyamNo: _nullableText(_udyamController.text),
         type: _type,
         openingBalance: openingBalance,
       );
@@ -616,6 +676,9 @@ class _AddPartySheetState extends ConsumerState<_AddPartySheet> {
     }
   }
 }
+
+String? _nullableText(String value) =>
+    value.trim().isEmpty ? null : value.trim();
 
 extension on PartyType {
   String get label => switch (this) {

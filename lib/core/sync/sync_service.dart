@@ -220,6 +220,10 @@ class SyncService {
         'owner_id': ownerId,
         'origin_device_id': identity.originDeviceId,
         'id': identity.remoteId,
+        if (table == 'bills' ||
+            table == 'bill_items' ||
+            table == 'ledger_entries')
+          'is_deleted': row['is_deleted'] == 1,
         if (table == 'bills') 'pdf_path': null,
       });
     if (table == 'products') {
@@ -652,8 +656,17 @@ class SyncService {
     if (values.containsKey('updated_at')) {
       values['updated_at'] = _normalizeTimestamp(values['updated_at']);
     }
+    if (values.containsKey('is_deleted')) {
+      values['is_deleted'] = values['is_deleted'] == true ? 1 : 0;
+    }
     if (table == 'bills') {
       values['bill_date'] = _normalizeTimestamp(values['bill_date']);
+      for (final field in const ['buyer_order_date', 'delivery_note_date']) {
+        final value = values[field];
+        if (value is String && value.isNotEmpty) {
+          values[field] = _normalizeDate(value);
+        }
+      }
     }
     if (table == 'ledger_entries') {
       values['created_at'] = _normalizeTimestamp(values['created_at']);
@@ -721,6 +734,8 @@ class SyncService {
       FROM bill_items
       JOIN bills ON bills.id = bill_items.bill_id
       WHERE bill_items.product_id = ?
+        AND bill_items.is_deleted = 0
+        AND bills.is_deleted = 0
       ''',
       [productId],
     );
@@ -733,6 +748,14 @@ class SyncService {
       throw FormatException('Expected a timestamp, received $value.');
     }
     return DateTime.parse(value).toUtc().toIso8601String();
+  }
+
+  static String _normalizeDate(String value) {
+    final parsed = DateTime.tryParse(value);
+    if (parsed == null) {
+      throw FormatException('Expected an invoice date, received $value.');
+    }
+    return parsed.toIso8601String().substring(0, 10);
   }
 
   static int _asInt(Object? value, String field) {

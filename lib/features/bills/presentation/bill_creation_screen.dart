@@ -2,14 +2,18 @@ import 'package:credit_ledger_app/core/database/ledger_repository.dart';
 import 'package:credit_ledger_app/core/formatting/formatters.dart';
 import 'package:credit_ledger_app/features/bills/data/bill_invoice_service.dart';
 import 'package:credit_ledger_app/features/bills/presentation/bill_preview_screen.dart';
+import 'package:credit_ledger_app/features/bills/providers/bill_providers.dart';
 import 'package:credit_ledger_app/features/parties/providers/party_providers.dart';
 import 'package:credit_ledger_app/features/products/providers/product_providers.dart';
+import 'package:credit_ledger_app/features/settings/providers/business_settings_provider.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 
 class BillCreationScreen extends ConsumerStatefulWidget {
-  const BillCreationScreen({super.key});
+  const BillCreationScreen({super.key, this.embedded = false});
+
+  final bool embedded;
 
   @override
   ConsumerState<BillCreationScreen> createState() => _BillCreationScreenState();
@@ -18,15 +22,41 @@ class BillCreationScreen extends ConsumerStatefulWidget {
 class _BillCreationScreenState extends ConsumerState<BillCreationScreen> {
   final _formKey = GlobalKey<FormState>();
   final _paidController = TextEditingController(text: '0');
+  final _invoiceNumberController = TextEditingController();
   final _invoiceService = BillInvoiceService();
   final List<_BillLineEntry> _lines = [_BillLineEntry()];
+  final _metadataControllers = {
+    'delivery_note': TextEditingController(),
+    'payment_terms': TextEditingController(),
+    'supplier_ref': TextEditingController(),
+    'other_ref': TextEditingController(),
+    'buyer_order_no': TextEditingController(),
+    'buyer_order_date': TextEditingController(),
+    'despatch_doc_no': TextEditingController(),
+    'delivery_note_date': TextEditingController(),
+    'despatched_through': TextEditingController(),
+    'destination': TextEditingController(),
+    'terms_of_delivery': TextEditingController(),
+  };
   BillType _type = BillType.order;
+  late DateTime _billDate;
   int? _selectedPartyId;
   bool _saving = false;
 
   @override
+  void initState() {
+    super.initState();
+    _billDate = DateTime.now();
+    _invoiceNumberController.text = _newBillNumber(_type, _billDate);
+  }
+
+  @override
   void dispose() {
     _paidController.dispose();
+    _invoiceNumberController.dispose();
+    for (final controller in _metadataControllers.values) {
+      controller.dispose();
+    }
     for (final line in _lines) {
       line.dispose();
     }
@@ -38,15 +68,17 @@ class _BillCreationScreenState extends ConsumerState<BillCreationScreen> {
     final parties = ref.watch(partiesProvider);
     final products = ref.watch(productsProvider);
     return Scaffold(
-      appBar: AppBar(
-        title: const Row(
-          children: [
-            Icon(Icons.receipt_long_outlined),
-            SizedBox(width: 10),
-            Text('Create Bill'),
-          ],
-        ),
-      ),
+      appBar: widget.embedded
+          ? null
+          : AppBar(
+              title: const Row(
+                children: [
+                  Icon(Icons.receipt_long_outlined),
+                  SizedBox(width: 10),
+                  Text('Create Bill'),
+                ],
+              ),
+            ),
       body: parties.when(
         loading: () => const Center(child: CircularProgressIndicator()),
         error: (error, stackTrace) => _BillLoadError(
@@ -109,6 +141,10 @@ class _BillCreationScreenState extends ConsumerState<BillCreationScreen> {
     if (!availableParties.any((party) => party.id == _selectedPartyId)) {
       _selectedPartyId = null;
     }
+    final previewLines = _readBillLines(products);
+    final previewTotals = previewLines == null || previewLines.isEmpty
+        ? null
+        : BillTotals.calculate(previewLines);
 
     return Form(
       key: _formKey,
@@ -140,6 +176,59 @@ class _BillCreationScreenState extends ConsumerState<BillCreationScreen> {
                     },
                   ),
                   const SizedBox(height: 20),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextFormField(
+                          controller: _invoiceNumberController,
+                          decoration: const InputDecoration(
+                            labelText: 'Invoice No.',
+                            prefixIcon: Icon(Icons.numbers_outlined),
+                          ),
+                          validator: (value) => value?.trim().isNotEmpty == true
+                              ? null
+                              : 'Enter an invoice number.',
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      OutlinedButton.icon(
+                        onPressed: _pickBillDate,
+                        icon: const Icon(Icons.calendar_today_outlined),
+                        label: Text(DateFormat('dd-MMM-yy').format(_billDate)),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  ExpansionTile(
+                    tilePadding: EdgeInsets.zero,
+                    title: const Text('Invoice references & delivery'),
+                    children: [
+                      _metadataField('delivery_note', 'Delivery Note'),
+                      _metadataField('payment_terms', 'Mode/Terms of Payment'),
+                      _metadataField('supplier_ref', "Supplier's Ref."),
+                      _metadataField('other_ref', 'Other Ref.'),
+                      _metadataField('buyer_order_no', 'Buyer Order No.'),
+                      _metadataField(
+                        'buyer_order_date',
+                        'Buyer Order Date (DD-MMM-YY)',
+                      ),
+                      _metadataField(
+                        'despatch_doc_no',
+                        'Despatch Document No.',
+                      ),
+                      _metadataField(
+                        'delivery_note_date',
+                        'Delivery Note Date (DD-MMM-YY)',
+                      ),
+                      _metadataField(
+                        'despatched_through',
+                        'Despatched through',
+                      ),
+                      _metadataField('destination', 'Destination'),
+                      _metadataField('terms_of_delivery', 'Terms of Delivery'),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
                   Row(
                     children: [
                       Expanded(
@@ -226,7 +315,8 @@ class _BillCreationScreenState extends ConsumerState<BillCreationScreen> {
                       if (amount == null || !amount.isFinite || amount < 0) {
                         return 'Enter a valid nonnegative amount.';
                       }
-                      if (_roundCurrency(amount) > _subtotal) {
+                      if (_roundCurrency(amount) >
+                          (previewTotals?.grandTotal ?? 0)) {
                         return 'Paid now cannot exceed the bill total.';
                       }
                       return null;
@@ -234,13 +324,13 @@ class _BillCreationScreenState extends ConsumerState<BillCreationScreen> {
                   ),
                   const SizedBox(height: 14),
                   _BillTotalsCard(
-                    total: _subtotal,
+                    totals: previewTotals,
                     paid: _readPaidAmount(),
-                    due: _subtotal - _readPaidAmount(),
+                    due: (previewTotals?.grandTotal ?? 0) - _readPaidAmount(),
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    'A unique bill number and A4 PDF will be created when you save.',
+                    'The invoice number, date, and tax details are saved with the bill.',
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
                       color: Theme.of(context).colorScheme.onSurfaceVariant,
                     ),
@@ -365,6 +455,35 @@ class _BillCreationScreenState extends ConsumerState<BillCreationScreen> {
                 ),
               ],
             ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  flex: 2,
+                  child: TextFormField(
+                    controller: line.hsnController,
+                    decoration: const InputDecoration(labelText: 'HSN/SAC'),
+                    onChanged: (_) => setState(() {}),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: _lineNumberField(
+                    controller: line.gstController,
+                    label: 'GST %',
+                    maximum: 100,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: _lineNumberField(
+                    controller: line.discountController,
+                    label: 'Disc %',
+                    maximum: 100,
+                  ),
+                ),
+              ],
+            ),
             const SizedBox(height: 8),
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -400,6 +519,9 @@ class _BillCreationScreenState extends ConsumerState<BillCreationScreen> {
       line.productId = productId;
       line.priceOverridden = false;
       line.priceController.text = '';
+      line.hsnController.text = selectedProduct?.hsnCode ?? '';
+      line.gstController.text = (selectedProduct?.gstRate ?? 18).toString();
+      line.discountController.text = '0';
     });
     if (selectedProduct == null) {
       return;
@@ -443,7 +565,13 @@ class _BillCreationScreenState extends ConsumerState<BillCreationScreen> {
   }
 
   void _changeBillType(BillType type) {
+    final previousPrefix = _type == BillType.purchase ? 'PUR-' : 'ORD-';
+    final nextPrefix = type == BillType.purchase ? 'PUR-' : 'ORD-';
     setState(() {
+      if (_invoiceNumberController.text.startsWith(previousPrefix)) {
+        _invoiceNumberController.text =
+            '$nextPrefix${_invoiceNumberController.text.substring(previousPrefix.length)}';
+      }
       _type = type;
       final party = _selectedPartyId == null
           ? null
@@ -463,6 +591,45 @@ class _BillCreationScreenState extends ConsumerState<BillCreationScreen> {
     _changeParty(_selectedPartyId);
   }
 
+  Widget _metadataField(String key, String label) => Padding(
+    padding: const EdgeInsets.only(bottom: 8),
+    child: TextFormField(
+      controller: _metadataControllers[key],
+      decoration: InputDecoration(labelText: label),
+    ),
+  );
+
+  Widget _lineNumberField({
+    required TextEditingController controller,
+    required String label,
+    required double maximum,
+  }) => TextFormField(
+    controller: controller,
+    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+    decoration: InputDecoration(labelText: label),
+    onChanged: (_) => setState(() {}),
+    validator: (value) {
+      final number = double.tryParse(value?.trim() ?? '');
+      if (number == null || !number.isFinite || number < 0) {
+        return 'Enter a valid rate.';
+      }
+      if (number > maximum) return 'Max $maximum%.';
+      return null;
+    },
+  );
+
+  Future<void> _pickBillDate() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _billDate,
+      firstDate: DateTime(2000),
+      lastDate: DateTime(2100),
+    );
+    if (picked != null) {
+      setState(() => _billDate = picked);
+    }
+  }
+
   Future<void> _addParty() async {
     final draft = await showModalBottomSheet<_QuickPartyDraft>(
       context: context,
@@ -478,6 +645,12 @@ class _BillCreationScreenState extends ConsumerState<BillCreationScreen> {
       final id = await repository.createParty(
         name: draft.name,
         phone: draft.phone,
+        addressLine1: draft.addressLine1,
+        addressLine2: draft.addressLine2,
+        stateName: draft.stateName,
+        stateCode: draft.stateCode,
+        gstin: draft.gstin,
+        udyamNo: draft.udyamNo,
         type: draft.type,
         openingBalance: draft.openingBalance,
       );
@@ -510,61 +683,97 @@ class _BillCreationScreenState extends ConsumerState<BillCreationScreen> {
       _showMessage('The selected party is no longer available.');
       return;
     }
-    final lines = <BillLine>[];
+    final lines = _readBillLines(products);
+    if (lines == null || lines.isEmpty) {
+      _showMessage('Complete every product line with valid values.');
+      return;
+    }
+    final totals = BillTotals.calculate(lines);
     final invoiceLines = <BillInvoiceLine>[];
-    for (final line in _lines) {
-      final product = _productFor(line.productId, products);
-      final quantity = double.tryParse(line.quantityController.text.trim());
-      final unitPrice = double.tryParse(line.priceController.text.trim());
-      if (product == null ||
-          quantity == null ||
-          unitPrice == null ||
-          !quantity.isFinite ||
-          !unitPrice.isFinite ||
-          quantity <= 0 ||
-          unitPrice < 0) {
-        _showMessage('Complete every product line with valid values.');
-        return;
-      }
-      final lineTotal = _roundCurrency(quantity * unitPrice);
-      lines.add(
-        BillLine(
-          productId: product.id,
-          quantity: quantity,
-          unitPrice: unitPrice,
-        ),
-      );
+    for (var index = 0; index < lines.length; index++) {
+      final line = lines[index];
+      final product = _productFor(line.productId, products)!;
+      final amounts = totals.lines[index];
       invoiceLines.add(
         BillInvoiceLine(
           name: product.name,
           sku: product.sku,
+          hsnCode: line.hsnCode,
           unit: product.unit,
-          quantity: quantity,
-          unitPrice: unitPrice,
-          lineTotal: lineTotal,
+          quantity: line.quantity,
+          unitPrice: line.unitPrice,
+          lineTotal: amounts.taxableValue,
+          gstRate: line.gstRate,
+          discountPercent: line.discPct,
         ),
       );
     }
 
-    final totalAmount = _roundCurrency(
-      invoiceLines.fold<double>(0, (sum, line) => sum + line.lineTotal),
-    );
+    final totalAmount = totals.grandTotal;
     final paidAmount = _roundCurrency(_readPaidAmount());
     if (paidAmount > totalAmount) {
       _showMessage('Paid now cannot exceed the bill total.');
       return;
     }
-    final billDate = DateTime.now();
-    final billNumber = _newBillNumber(_type, billDate);
+    final billDate = _billDate;
+    final billNumber = _invoiceNumberController.text.trim();
+    String? readMetadata(String key) =>
+        _optionalText(_metadataControllers[key]!.text);
+    final buyerOrderDate = _parseOptionalDate(readMetadata('buyer_order_date'));
+    final deliveryNoteDate = _parseOptionalDate(
+      readMetadata('delivery_note_date'),
+    );
+    if (buyerOrderDate == _invalidDate || deliveryNoteDate == _invalidDate) {
+      _showMessage('Enter reference dates as DD-MMM-YY or YYYY-MM-DD.');
+      return;
+    }
+    late final BusinessSettings settings;
+    try {
+      settings = await ref.read(businessSettingsProvider.future);
+    } catch (error) {
+      _showMessage('Could not load seller settings: $error');
+      return;
+    }
     final invoice = BillInvoiceData(
       billNumber: billNumber,
       billType: _type.name,
       billDate: billDate,
       partyName: party.name,
       partyPhone: party.phone,
+      partyAddressLine1: party.addressLine1,
+      partyAddressLine2: party.addressLine2,
+      partyStateName: party.stateName,
+      partyStateCode: party.stateCode,
+      partyGstin: party.gstin,
+      partyUdyamNo: party.udyamNo,
+      seller: BillInvoiceSeller(
+        name: settings.name,
+        addressLine1: settings.addressLine1,
+        addressLine2: settings.addressLine2,
+        stateName: settings.stateName,
+        stateCode: settings.stateCode,
+        gstin: settings.gstin,
+        udyamNo: settings.udyamNo,
+      ),
       lines: invoiceLines,
       totalAmount: totalAmount,
       paidAmount: paidAmount,
+      deliveryNote: readMetadata('delivery_note'),
+      paymentTerms: readMetadata('payment_terms'),
+      supplierRef: readMetadata('supplier_ref'),
+      otherRef: readMetadata('other_ref'),
+      buyerOrderNo: readMetadata('buyer_order_no'),
+      buyerOrderDate: readMetadata('buyer_order_date'),
+      despatchDocNo: readMetadata('despatch_doc_no'),
+      deliveryNoteDate: readMetadata('delivery_note_date'),
+      despatchedThrough: readMetadata('despatched_through'),
+      destination: readMetadata('destination'),
+      termsOfDelivery: readMetadata('terms_of_delivery'),
+      subtotal: totals.subtotal,
+      cgstAmount: totals.cgstAmount,
+      sgstAmount: totals.sgstAmount,
+      roundOff: totals.roundOff,
+      totalQuantity: totals.totalQuantity,
     );
 
     setState(() => _saving = true);
@@ -583,12 +792,24 @@ class _BillCreationScreenState extends ConsumerState<BillCreationScreen> {
           lines: lines,
           paidAmount: paidAmount,
           pdfPath: savedFile.path,
+          deliveryNote: readMetadata('delivery_note'),
+          paymentTerms: readMetadata('payment_terms'),
+          supplierRef: readMetadata('supplier_ref'),
+          otherRef: readMetadata('other_ref'),
+          buyerOrderNo: readMetadata('buyer_order_no'),
+          buyerOrderDate: _dateForStorage(buyerOrderDate),
+          despatchDocNo: readMetadata('despatch_doc_no'),
+          deliveryNoteDate: _dateForStorage(deliveryNoteDate),
+          despatchedThrough: readMetadata('despatched_through'),
+          destination: readMetadata('destination'),
+          termsOfDelivery: readMetadata('terms_of_delivery'),
         ),
       );
       billWasSaved = true;
       hasNegativeStock = savedBill.hasNegativeStock;
       ref.invalidate(partiesProvider);
       ref.invalidate(productsProvider);
+      ref.invalidate(billsProvider);
       ref.invalidate(partyLedgerProvider(party.id));
       if (!mounted) {
         return;
@@ -626,24 +847,60 @@ class _BillCreationScreenState extends ConsumerState<BillCreationScreen> {
     }
   }
 
-  double get _subtotal {
-    return _roundCurrency(
-      _lines.fold<double>(0, (total, line) => total + _lineTotal(line)),
-    );
-  }
-
   double _lineTotal(_BillLineEntry line) {
     final quantity = double.tryParse(line.quantityController.text.trim());
     final price = double.tryParse(line.priceController.text.trim());
+    final discount = double.tryParse(line.discountController.text.trim()) ?? 0;
     if (quantity == null ||
         price == null ||
         !quantity.isFinite ||
         !price.isFinite ||
         quantity <= 0 ||
-        price < 0) {
+        price < 0 ||
+        discount < 0 ||
+        discount > 100) {
       return 0;
     }
-    return _roundCurrency(quantity * price);
+    return _roundCurrency(quantity * price * (1 - discount / 100));
+  }
+
+  List<BillLine>? _readBillLines(List<ProductRecord> products) {
+    final lines = <BillLine>[];
+    for (final entry in _lines) {
+      final product = _productFor(entry.productId, products);
+      final quantity = double.tryParse(entry.quantityController.text.trim());
+      final unitPrice = double.tryParse(entry.priceController.text.trim());
+      final gstRate = double.tryParse(entry.gstController.text.trim());
+      final discount = double.tryParse(entry.discountController.text.trim());
+      if (product == null ||
+          quantity == null ||
+          unitPrice == null ||
+          gstRate == null ||
+          discount == null ||
+          !quantity.isFinite ||
+          !unitPrice.isFinite ||
+          !gstRate.isFinite ||
+          !discount.isFinite ||
+          quantity <= 0 ||
+          unitPrice < 0 ||
+          gstRate < 0 ||
+          gstRate > 100 ||
+          discount < 0 ||
+          discount > 100) {
+        return null;
+      }
+      lines.add(
+        BillLine(
+          productId: product.id,
+          quantity: quantity,
+          unitPrice: unitPrice,
+          hsnCode: _optionalText(entry.hsnController.text),
+          gstRate: gstRate,
+          discPct: discount,
+        ),
+      );
+    }
+    return lines;
   }
 
   double _readPaidAmount() {
@@ -690,10 +947,16 @@ class _BillLineEntry {
   bool priceOverridden = false;
   final quantityController = TextEditingController(text: '1');
   final priceController = TextEditingController();
+  final hsnController = TextEditingController();
+  final gstController = TextEditingController(text: '18');
+  final discountController = TextEditingController(text: '0');
 
   void dispose() {
     quantityController.dispose();
     priceController.dispose();
+    hsnController.dispose();
+    gstController.dispose();
+    discountController.dispose();
   }
 }
 
@@ -741,12 +1004,12 @@ class _BillInfoCard extends StatelessWidget {
 
 class _BillTotalsCard extends StatelessWidget {
   const _BillTotalsCard({
-    required this.total,
+    required this.totals,
     required this.paid,
     required this.due,
   });
 
-  final double total;
+  final BillTotals? totals;
   final double paid;
   final double due;
 
@@ -759,7 +1022,15 @@ class _BillTotalsCard extends StatelessWidget {
         padding: const EdgeInsets.all(16),
         child: Column(
           children: [
-            _totalRow(context, 'Subtotal', total),
+            _totalRow(context, 'Taxable subtotal', totals?.subtotal ?? 0),
+            const SizedBox(height: 6),
+            _totalRow(context, 'CGST', totals?.cgstAmount ?? 0),
+            const SizedBox(height: 6),
+            _totalRow(context, 'SGST', totals?.sgstAmount ?? 0),
+            const SizedBox(height: 6),
+            _totalRow(context, 'Round Off', totals?.roundOff ?? 0),
+            const Divider(height: 20),
+            _totalRow(context, 'Grand total', totals?.grandTotal ?? 0),
             const SizedBox(height: 8),
             _totalRow(context, 'Paid now', paid),
             const Divider(height: 20),
@@ -794,12 +1065,24 @@ class _QuickPartyDraft {
     required this.type,
     required this.openingBalance,
     this.phone,
+    this.addressLine1,
+    this.addressLine2,
+    this.stateName,
+    this.stateCode,
+    this.gstin,
+    this.udyamNo,
   });
 
   final String name;
   final PartyType type;
   final double openingBalance;
   final String? phone;
+  final String? addressLine1;
+  final String? addressLine2;
+  final String? stateName;
+  final String? stateCode;
+  final String? gstin;
+  final String? udyamNo;
 }
 
 class _QuickPartyForm extends StatefulWidget {
@@ -815,6 +1098,12 @@ class _QuickPartyFormState extends State<_QuickPartyForm> {
   final _formKey = GlobalKey<FormState>();
   final _nameController = TextEditingController();
   final _phoneController = TextEditingController();
+  final _address1Controller = TextEditingController();
+  final _address2Controller = TextEditingController();
+  final _stateController = TextEditingController();
+  final _stateCodeController = TextEditingController();
+  final _gstinController = TextEditingController();
+  final _udyamController = TextEditingController();
   final _openingController = TextEditingController(text: '0');
   late PartyType _partyType = _defaultPartyType;
 
@@ -829,6 +1118,12 @@ class _QuickPartyFormState extends State<_QuickPartyForm> {
   void dispose() {
     _nameController.dispose();
     _phoneController.dispose();
+    _address1Controller.dispose();
+    _address2Controller.dispose();
+    _stateController.dispose();
+    _stateCodeController.dispose();
+    _gstinController.dispose();
+    _udyamController.dispose();
     _openingController.dispose();
     super.dispose();
   }
@@ -842,76 +1137,122 @@ class _QuickPartyFormState extends State<_QuickPartyForm> {
         20,
         MediaQuery.viewInsetsOf(context).bottom + 20,
       ),
-      child: Form(
-        key: _formKey,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Add ${widget.type == BillType.order ? 'Customer' : 'Supplier'}',
-              style: Theme.of(context).textTheme.titleLarge,
-            ),
-            const SizedBox(height: 16),
-            TextFormField(
-              controller: _nameController,
-              autofocus: true,
-              decoration: const InputDecoration(labelText: 'Name'),
-              validator: (value) =>
-                  value?.trim().isNotEmpty == true ? null : 'Enter a name.',
-            ),
-            const SizedBox(height: 12),
-            TextFormField(
-              controller: _phoneController,
-              keyboardType: TextInputType.phone,
-              decoration: const InputDecoration(labelText: 'Phone (optional)'),
-            ),
-            const SizedBox(height: 12),
-            DropdownButtonFormField<PartyType>(
-              initialValue: _partyType,
-              decoration: const InputDecoration(labelText: 'Party type'),
-              items: _availableTypes
-                  .map(
-                    (type) => DropdownMenuItem(
-                      value: type,
-                      child: Text(_partyTypeLabel(type)),
+      child: SingleChildScrollView(
+        child: Form(
+          key: _formKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Add ${widget.type == BillType.order ? 'Customer' : 'Supplier'}',
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
+              const SizedBox(height: 16),
+              TextFormField(
+                controller: _nameController,
+                autofocus: true,
+                decoration: const InputDecoration(labelText: 'Name'),
+                validator: (value) =>
+                    value?.trim().isNotEmpty == true ? null : 'Enter a name.',
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _phoneController,
+                keyboardType: TextInputType.phone,
+                decoration: const InputDecoration(
+                  labelText: 'Phone (optional)',
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _address1Controller,
+                decoration: const InputDecoration(labelText: 'Address line 1'),
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _address2Controller,
+                decoration: const InputDecoration(labelText: 'Address line 2'),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextFormField(
+                      controller: _stateController,
+                      decoration: const InputDecoration(labelText: 'State'),
                     ),
-                  )
-                  .toList(),
-              onChanged: (type) {
-                if (type != null) {
-                  setState(() => _partyType = type);
-                }
-              },
-            ),
-            const SizedBox(height: 12),
-            TextFormField(
-              controller: _openingController,
-              keyboardType: const TextInputType.numberWithOptions(
-                decimal: true,
-                signed: true,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: TextFormField(
+                      controller: _stateCodeController,
+                      decoration: const InputDecoration(
+                        labelText: 'State code',
+                      ),
+                    ),
+                  ),
+                ],
               ),
-              decoration: const InputDecoration(
-                labelText: 'Opening balance',
-                helperText: 'Positive: they owe you. Negative: you owe them.',
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _gstinController,
+                decoration: const InputDecoration(labelText: 'GSTIN/UIN'),
               ),
-              validator: (value) {
-                final amount = double.tryParse(value?.trim() ?? '');
-                if (amount == null || !amount.isFinite) {
-                  return 'Enter a valid amount.';
-                }
-                return null;
-              },
-            ),
-            const SizedBox(height: 16),
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton(
-                onPressed: _save,
-                child: const Text('Add party'),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _udyamController,
+                decoration: const InputDecoration(
+                  labelText: 'Udyam number (optional)',
+                ),
               ),
-            ),
-          ],
+              const SizedBox(height: 12),
+              DropdownButtonFormField<PartyType>(
+                initialValue: _partyType,
+                decoration: const InputDecoration(labelText: 'Party type'),
+                items: _availableTypes
+                    .map(
+                      (type) => DropdownMenuItem(
+                        value: type,
+                        child: Text(_partyTypeLabel(type)),
+                      ),
+                    )
+                    .toList(),
+                onChanged: (type) {
+                  if (type != null) {
+                    setState(() => _partyType = type);
+                  }
+                },
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _openingController,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                  signed: true,
+                ),
+                decoration: const InputDecoration(
+                  labelText: 'Opening balance',
+                  helperText: 'Positive: they owe you. Negative: you owe them.',
+                ),
+                validator: (value) {
+                  final amount = double.tryParse(value?.trim() ?? '');
+                  if (amount == null || !amount.isFinite) {
+                    return 'Enter a valid amount.';
+                  }
+                  return null;
+                },
+              ),
+              const SizedBox(height: 16),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                  onPressed: _save,
+                  child: const Text('Add party'),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -930,6 +1271,12 @@ class _QuickPartyFormState extends State<_QuickPartyForm> {
             : _phoneController.text.trim(),
         type: _partyType,
         openingBalance: openingBalance,
+        addressLine1: _optionalText(_address1Controller.text),
+        addressLine2: _optionalText(_address2Controller.text),
+        stateName: _optionalText(_stateController.text),
+        stateCode: _optionalText(_stateCodeController.text),
+        gstin: _optionalText(_gstinController.text),
+        udyamNo: _optionalText(_udyamController.text),
       ),
     );
   }
@@ -940,3 +1287,23 @@ class _QuickPartyFormState extends State<_QuickPartyForm> {
     PartyType.both => 'Customer & Supplier',
   };
 }
+
+String? _optionalText(String value) =>
+    value.trim().isEmpty ? null : value.trim();
+
+final DateTime _invalidDate = DateTime(0);
+
+DateTime? _parseOptionalDate(String? value) {
+  if (value == null || value.trim().isEmpty) return null;
+  final text = value.trim();
+  final isoDate = DateTime.tryParse(text);
+  if (isoDate != null) return isoDate;
+  try {
+    return DateFormat('dd-MMM-yy', 'en').parseStrict(text);
+  } on FormatException {
+    return _invalidDate;
+  }
+}
+
+String? _dateForStorage(DateTime? date) =>
+    date == null ? null : DateFormat('yyyy-MM-dd').format(date);

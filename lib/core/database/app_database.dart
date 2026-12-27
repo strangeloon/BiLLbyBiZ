@@ -30,6 +30,87 @@ class AppDatabase {
     int newVersion,
   ) async {
     await _createSchema(database);
+    if (oldVersion < 4) {
+      await _addColumnIfMissing(
+        database,
+        'bills',
+        'is_deleted',
+        'INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1))',
+      );
+      await _addColumnIfMissing(
+        database,
+        'bill_items',
+        'is_deleted',
+        'INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1))',
+      );
+      await _addColumnIfMissing(
+        database,
+        'ledger_entries',
+        'is_deleted',
+        'INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1))',
+      );
+    }
+    if (oldVersion < 5) {
+      for (final (column, definition) in const [
+        ('address_line1', 'TEXT'),
+        ('address_line2', 'TEXT'),
+        ('state_name', 'TEXT'),
+        ('state_code', 'TEXT'),
+        ('gstin', 'TEXT'),
+        ('udyam_no', 'TEXT'),
+      ]) {
+        await _addColumnIfMissing(database, 'parties', column, definition);
+      }
+      await _addColumnIfMissing(database, 'products', 'hsn_code', 'TEXT');
+      await _addColumnIfMissing(
+        database,
+        'products',
+        'gst_rate',
+        'REAL NOT NULL DEFAULT 18.0',
+      );
+      for (final column in const [
+        'delivery_note',
+        'payment_terms',
+        'supplier_ref',
+        'other_ref',
+        'buyer_order_no',
+        'buyer_order_date',
+        'despatch_doc_no',
+        'delivery_note_date',
+        'despatched_through',
+        'destination',
+        'terms_of_delivery',
+      ]) {
+        await _addColumnIfMissing(database, 'bills', column, 'TEXT');
+      }
+      for (final column in const [
+        'subtotal',
+        'cgst_amount',
+        'sgst_amount',
+        'round_off',
+        'total_qty',
+      ]) {
+        await _addColumnIfMissing(
+          database,
+          'bills',
+          column,
+          'REAL NOT NULL DEFAULT 0',
+        );
+      }
+      await _addColumnIfMissing(database, 'bill_items', 'hsn_code', 'TEXT');
+      await _addColumnIfMissing(
+        database,
+        'bill_items',
+        'gst_rate',
+        'REAL NOT NULL DEFAULT 0',
+      );
+      await _addColumnIfMissing(
+        database,
+        'bill_items',
+        'disc_pct',
+        'REAL NOT NULL DEFAULT 0',
+      );
+    }
   }
 
   static Future<void> _createSchema(Database database) async {
@@ -40,6 +121,12 @@ class AppDatabase {
         name TEXT NOT NULL,
         phone TEXT,
         type TEXT NOT NULL CHECK (type IN ('customer', 'supplier', 'both')),
+        address_line1 TEXT,
+        address_line2 TEXT,
+        state_name TEXT,
+        state_code TEXT,
+        gstin TEXT,
+        udyam_no TEXT,
         opening_balance REAL NOT NULL DEFAULT 0,
         updated_at TEXT NOT NULL,
         sync_status TEXT NOT NULL DEFAULT 'pending'
@@ -52,6 +139,8 @@ class AppDatabase {
         name TEXT NOT NULL,
         unit TEXT NOT NULL,
         default_price REAL NOT NULL CHECK (default_price >= 0),
+        hsn_code TEXT,
+        gst_rate REAL NOT NULL DEFAULT 18.0 CHECK (gst_rate >= 0),
         stock_qty REAL NOT NULL DEFAULT 0,
         reorder_level REAL NOT NULL DEFAULT 0,
         updated_at TEXT NOT NULL,
@@ -82,8 +171,25 @@ class AppDatabase {
         paid_amount REAL NOT NULL CHECK (paid_amount >= 0),
         status TEXT NOT NULL,
         pdf_path TEXT,
+        delivery_note TEXT,
+        payment_terms TEXT,
+        supplier_ref TEXT,
+        other_ref TEXT,
+        buyer_order_no TEXT,
+        buyer_order_date TEXT,
+        despatch_doc_no TEXT,
+        delivery_note_date TEXT,
+        despatched_through TEXT,
+        destination TEXT,
+        terms_of_delivery TEXT,
+        subtotal REAL NOT NULL DEFAULT 0,
+        cgst_amount REAL NOT NULL DEFAULT 0,
+        sgst_amount REAL NOT NULL DEFAULT 0,
+        round_off REAL NOT NULL DEFAULT 0,
+        total_qty REAL NOT NULL DEFAULT 0,
         updated_at TEXT NOT NULL,
         sync_status TEXT NOT NULL DEFAULT 'pending',
+        is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1)),
         FOREIGN KEY (party_id) REFERENCES parties(id) ON DELETE RESTRICT
       )
     ''');
@@ -95,6 +201,10 @@ class AppDatabase {
         qty REAL NOT NULL CHECK (qty > 0),
         unit_price REAL NOT NULL CHECK (unit_price >= 0),
         line_total REAL NOT NULL CHECK (line_total >= 0),
+        hsn_code TEXT,
+        gst_rate REAL NOT NULL DEFAULT 0 CHECK (gst_rate >= 0),
+        disc_pct REAL NOT NULL DEFAULT 0 CHECK (disc_pct >= 0 AND disc_pct <= 100),
+        is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1)),
         FOREIGN KEY (bill_id) REFERENCES bills(id) ON DELETE RESTRICT,
         FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE RESTRICT
       )
@@ -117,8 +227,15 @@ class AppDatabase {
         notes TEXT,
         created_at TEXT NOT NULL,
         sync_status TEXT NOT NULL DEFAULT 'pending',
+        is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1)),
         FOREIGN KEY (party_id) REFERENCES parties(id) ON DELETE RESTRICT,
         FOREIGN KEY (reference_bill_id) REFERENCES bills(id) ON DELETE RESTRICT
+      )
+    ''');
+    batch.execute('''
+      CREATE TABLE IF NOT EXISTS app_settings (
+        setting_key TEXT PRIMARY KEY,
+        setting_value TEXT NOT NULL
       )
     ''');
     batch.execute('''
@@ -150,5 +267,18 @@ class AppDatabase {
       'ON ledger_entries (party_id, created_at)',
     );
     await batch.commit(noResult: true);
+  }
+
+  static Future<void> _addColumnIfMissing(
+    Database database,
+    String table,
+    String column,
+    String definition,
+  ) async {
+    final columns = await database.rawQuery('PRAGMA table_info($table)');
+    if (columns.any((row) => row['name'] == column)) {
+      return;
+    }
+    await database.execute('ALTER TABLE $table ADD COLUMN $column $definition');
   }
 }
