@@ -658,6 +658,12 @@ class _ProductDetailSheetState extends ConsumerState<_ProductDetailSheet> {
   bool _savingPrice = false;
 
   @override
+  void initState() {
+    super.initState();
+    ref.invalidate(productCustomersProvider);
+  }
+
+  @override
   void dispose() {
     _priceController.dispose();
     super.dispose();
@@ -810,7 +816,8 @@ class _ProductDetailSheetState extends ConsumerState<_ProductDetailSheet> {
                         ),
                         items: options
                             .map(
-                              (customer) => DropdownMenuItem(
+                              (customer) => DropdownMenuItem<int>(
+                                key: ValueKey(customer.id),
                                 value: customer.id,
                                 child: Text(customer.name),
                               ),

@@ -213,6 +213,50 @@ void main() {
     expect(customPrices.single.customPrice, 17);
   });
 
+  test(
+    'customer price options include normalized customer types and both parties',
+    () async {
+      await database.execute('PRAGMA ignore_check_constraints = ON');
+      final customerId = await database.insert('parties', {
+        'name': 'Customer One',
+        'type': ' Customer ',
+        'opening_balance': 0,
+        'updated_at': DateTime.utc(2026).toIso8601String(),
+      });
+      final bothId = await database.insert('parties', {
+        'name': 'Customer and Supplier',
+        'type': 'BoTh',
+        'opening_balance': 0,
+        'updated_at': DateTime.utc(2026).toIso8601String(),
+      });
+      await database.insert('parties', {
+        'name': 'Supplier Only',
+        'type': ' SuPpLiEr ',
+        'opening_balance': 0,
+        'updated_at': DateTime.utc(2026).toIso8601String(),
+      });
+      final productId = await repository.createProduct(
+        name: 'Widget',
+        unit: 'each',
+        stockQuantity: 1,
+        reorderLevel: 0,
+        defaultPrice: 10,
+      );
+      await repository.setCustomerPrice(
+        partyId: customerId,
+        productId: productId,
+        customPrice: 8,
+      );
+
+      final customers = await repository.listCustomers();
+
+      expect(
+        customers.map((customer) => customer.id),
+        unorderedEquals([customerId, bothId]),
+      );
+    },
+  );
+
   test('bill records preserve party tax details and line HSN', () async {
     final partyId = await repository.createParty(
       name: 'WARSHI ENTERPRISE',
@@ -259,6 +303,180 @@ void main() {
     expect(bill.lines.single.hsnCode, '32041217');
     expect(bill.lines.single.gstRate, 18);
   });
+
+  test('duplicate active bill numbers do not change stock or khata', () async {
+    final partyId = await repository.createParty(
+      name: 'Customer',
+      type: PartyType.customer,
+    );
+    final productId = await repository.createProduct(
+      name: 'Widget',
+      unit: 'each',
+      defaultPrice: 10,
+      stockQuantity: 5,
+    );
+    final draft = BillDraft(
+      billNumber: '001/26-27',
+      type: BillType.order,
+      partyId: partyId,
+      billDate: DateTime.utc(2026, 9, 4),
+      lines: [
+        BillLine(productId: productId, quantity: 2, unitPrice: 10, gstRate: 0),
+      ],
+    );
+
+    await repository.saveBill(draft);
+    await expectLater(
+      repository.saveBill(draft),
+      throwsA(
+        isA<StateError>().having(
+          (error) => error.message,
+          'message',
+          contains('already in use'),
+        ),
+      ),
+    );
+
+    expect((await repository.listProducts()).single.stockQuantity, 3);
+    expect((await repository.partyBalance(partyId)).theyOweUs, 20);
+    expect(await repository.listBills(), hasLength(1));
+  });
+
+  test(
+    'party edits update details, opening balance, and sync status',
+    () async {
+      final partyId = await repository.createParty(
+        name: 'Old name',
+        type: PartyType.customer,
+        openingBalance: 100,
+      );
+      await repository.recordPaymentIn(partyId: partyId, amount: 20);
+
+      await repository.updateParty(
+        id: partyId,
+        name: 'New name',
+        type: PartyType.both,
+        phone: '1234567890',
+        addressLine1: 'Address 1',
+        addressLine2: 'Address 2',
+        stateName: 'West Bengal',
+        stateCode: '19',
+        gstin: 'GSTIN-1',
+        udyamNo: 'UDYAM-1',
+        openingBalance: 150,
+      );
+
+      final party = (await repository.listParties()).single;
+      expect(party.name, 'New name');
+      expect(party.type, PartyType.both);
+      expect(party.phone, '1234567890');
+      expect(party.addressLine1, 'Address 1');
+      expect(party.addressLine2, 'Address 2');
+      expect(party.stateName, 'West Bengal');
+      expect(party.stateCode, '19');
+      expect(party.gstin, 'GSTIN-1');
+      expect(party.udyamNo, 'UDYAM-1');
+      expect(party.openingBalance, 150);
+      expect(party.balance, 130);
+      expect((await repository.partyLedger(partyId)).last.runningBalance, 130);
+      expect(
+        (await database.query(
+          'parties',
+          columns: ['sync_status'],
+          where: 'id = ?',
+          whereArgs: [partyId],
+        )).single['sync_status'],
+        'pending',
+      );
+    },
+  );
+
+  test('manual ledger entries edit and delete transactionally', () async {
+    final partyId = await repository.createParty(
+      name: 'Customer',
+      type: PartyType.customer,
+      openingBalance: 200,
+    );
+    final paymentId = await repository.recordPaymentIn(
+      partyId: partyId,
+      amount: 40,
+      notes: 'Original payment',
+    );
+    var activities = await repository.partyLedger(partyId);
+    expect(activities.single.isManuallyEditable, isTrue);
+    expect(activities.single.runningBalance, 160);
+
+    await repository.updateManualLedgerEntry(
+      entryId: paymentId,
+      partyId: partyId,
+      amount: 25,
+      entryDate: DateTime.utc(2026, 9, 4),
+      notes: 'Corrected payment',
+    );
+    activities = await repository.partyLedger(partyId);
+    expect(activities.single.amount, 25);
+    expect(activities.single.notes, 'Corrected payment');
+    expect(activities.single.runningBalance, 175);
+
+    await repository.deleteManualLedgerEntry(
+      entryId: paymentId,
+      partyId: partyId,
+    );
+    expect(await repository.partyLedger(partyId), isEmpty);
+    expect((await repository.partyBalance(partyId)).theyOweUs, 200);
+    expect(
+      (await database.query(
+        'ledger_entries',
+        columns: ['is_deleted', 'sync_status'],
+        where: 'id = ?',
+        whereArgs: [paymentId],
+      )).single,
+      {'is_deleted': 1, 'sync_status': 'pending'},
+    );
+  });
+
+  test(
+    'bill-linked ledger entries cannot be edited or deleted as manual',
+    () async {
+      final partyId = await repository.createParty(
+        name: 'Customer',
+        type: PartyType.customer,
+      );
+      final productId = await repository.createProduct(
+        name: 'Widget',
+        unit: 'each',
+        defaultPrice: 10,
+      );
+      await repository.saveBill(
+        BillDraft(
+          billNumber: 'O-MANUAL-GUARD',
+          type: BillType.order,
+          partyId: partyId,
+          billDate: DateTime.utc(2026, 9, 4),
+          lines: [BillLine(productId: productId, quantity: 1, unitPrice: 10)],
+        ),
+      );
+      final billEntry = (await repository.partyLedger(partyId)).single;
+      expect(billEntry.isManuallyEditable, isFalse);
+      await expectLater(
+        repository.updateManualLedgerEntry(
+          entryId: billEntry.id!,
+          partyId: partyId,
+          amount: 1,
+          entryDate: billEntry.createdAt,
+        ),
+        throwsA(isA<StateError>()),
+      );
+      await expectLater(
+        repository.deleteManualLedgerEntry(
+          entryId: billEntry.id!,
+          partyId: partyId,
+        ),
+        throwsA(isA<StateError>()),
+      );
+      expect((await repository.partyBalance(partyId)).theyOweUs, 10);
+    },
+  );
 
   test(
     'purchase and order bills update stock, payments, and balances',

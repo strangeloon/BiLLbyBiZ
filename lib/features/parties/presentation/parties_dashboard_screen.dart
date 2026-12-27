@@ -1,5 +1,7 @@
 import 'package:credit_ledger_app/core/database/ledger_repository.dart';
 import 'package:credit_ledger_app/core/formatting/formatters.dart';
+import 'package:credit_ledger_app/features/bills/providers/bill_providers.dart';
+import 'package:credit_ledger_app/features/parties/presentation/party_form_sheet.dart';
 import 'package:credit_ledger_app/features/parties/presentation/party_ledger_detail_screen.dart';
 import 'package:credit_ledger_app/features/parties/providers/party_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -162,6 +164,7 @@ class _PartiesDashboardScreenState
                                           PartyLedgerDetailScreen(party: party),
                                     ),
                                   ),
+                                  onEdit: () => _showEditParty(party),
                                 ),
                               ),
                             ),
@@ -191,6 +194,20 @@ class _PartiesDashboardScreenState
     );
     if (created == true && mounted) {
       ref.invalidate(partiesProvider);
+      ref.invalidate(billsProvider);
+    }
+  }
+
+  Future<void> _showEditParty(PartySummary party) async {
+    final updated = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (context) => PartyFormSheet(party: party),
+    );
+    if (updated == true && mounted) {
+      ref.invalidate(partiesProvider);
+      ref.invalidate(billsProvider);
     }
   }
 }
@@ -276,10 +293,15 @@ class _FilterChip extends StatelessWidget {
 }
 
 class _PartyCard extends StatelessWidget {
-  const _PartyCard({required this.party, required this.onTap});
+  const _PartyCard({
+    required this.party,
+    required this.onTap,
+    required this.onEdit,
+  });
 
   final PartySummary party;
   final VoidCallback onTap;
+  final VoidCallback onEdit;
 
   @override
   Widget build(BuildContext context) {
@@ -375,6 +397,11 @@ class _PartyCard extends StatelessWidget {
               Icon(
                 Icons.chevron_right_rounded,
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+              IconButton(
+                onPressed: onEdit,
+                tooltip: 'Edit ${party.name}',
+                icon: const Icon(Icons.edit_outlined),
               ),
             ],
           ),

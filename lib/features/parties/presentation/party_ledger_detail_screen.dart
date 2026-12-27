@@ -1,5 +1,7 @@
 import 'package:credit_ledger_app/core/database/ledger_repository.dart';
 import 'package:credit_ledger_app/core/formatting/formatters.dart';
+import 'package:credit_ledger_app/features/bills/providers/bill_providers.dart';
+import 'package:credit_ledger_app/features/parties/presentation/party_form_sheet.dart';
 import 'package:credit_ledger_app/features/parties/providers/party_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
@@ -12,17 +14,35 @@ class PartyLedgerDetailScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final currentParty =
+        ref
+            .watch(partiesProvider)
+            .asData
+            ?.value
+            .where((item) => item.id == party.id)
+            .firstOrNull ??
+        party;
     final ledger = ref.watch(partyLedgerProvider(party.id));
     return Scaffold(
       appBar: AppBar(
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(party.name),
-            if (party.phone?.trim().isNotEmpty == true)
-              Text(party.phone!, style: Theme.of(context).textTheme.bodySmall),
+            Text(currentParty.name),
+            if (currentParty.phone?.trim().isNotEmpty == true)
+              Text(
+                currentParty.phone!,
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
           ],
         ),
+        actions: [
+          IconButton(
+            onPressed: () => _editParty(context, ref, currentParty),
+            tooltip: 'Edit party',
+            icon: const Icon(Icons.edit_outlined),
+          ),
+        ],
       ),
       body: ledger.when(
         loading: () => const Center(child: CircularProgressIndicator()),
@@ -32,7 +52,7 @@ class PartyLedgerDetailScreen extends ConsumerWidget {
         ),
         data: (activities) {
           final balance = activities.isEmpty
-              ? party.balance
+              ? currentParty.balance
               : activities.last.runningBalance;
           return Column(
             children: [
@@ -57,7 +77,8 @@ class PartyLedgerDetailScreen extends ConsumerWidget {
                                 ),
                                 const SizedBox(height: 4),
                                 Text(
-                                  'Bills and payments, oldest first',
+                                  'Bills and payments, oldest first. Use Bills '
+                                  'tab for bill status changes or reversals.',
                                   style: Theme.of(context).textTheme.bodySmall
                                       ?.copyWith(
                                         color: Theme.of(context)
@@ -89,6 +110,21 @@ class PartyLedgerDetailScreen extends ConsumerWidget {
                               constraints: const BoxConstraints(maxWidth: 860),
                               child: _LedgerEntryCard(
                                 activity: activities[index],
+                                onEdit: activities[index].isManuallyEditable
+                                    ? () => _editEntry(
+                                        context,
+                                        ref,
+                                        activities[index],
+                                      )
+                                    : null,
+                                onDelete: activities[index].isManuallyEditable
+                                    ? () => _deleteEntry(
+                                        context,
+                                        ref,
+                                        activities[index],
+                                        currentParty,
+                                      )
+                                    : null,
                               ),
                             ),
                           ),
@@ -149,6 +185,107 @@ class PartyLedgerDetailScreen extends ConsumerWidget {
         },
       ),
     );
+  }
+
+  Future<void> _editParty(
+    BuildContext context,
+    WidgetRef ref,
+    PartySummary currentParty,
+  ) async {
+    final updated = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (context) => PartyFormSheet(party: currentParty),
+    );
+    if (updated == true && context.mounted) {
+      ref.invalidate(partiesProvider);
+      ref.invalidate(partyLedgerProvider(party.id));
+      ref.invalidate(billsProvider);
+    }
+  }
+
+  Future<void> _editEntry(
+    BuildContext context,
+    WidgetRef ref,
+    LedgerActivity activity,
+  ) async {
+    final edited = await showDialog<_LedgerEntryEdit>(
+      context: context,
+      builder: (context) => _LedgerEntryEditDialog(activity: activity),
+    );
+    if (edited == null || activity.id == null) return;
+    try {
+      final repository = await ref.read(ledgerRepositoryProvider.future);
+      await repository.updateManualLedgerEntry(
+        entryId: activity.id!,
+        partyId: party.id,
+        amount: edited.amount,
+        entryDate: edited.date,
+        notes: edited.notes,
+      );
+      ref.invalidate(partyLedgerProvider(party.id));
+      ref.invalidate(partiesProvider);
+      if (context.mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('Ledger entry updated.')));
+      }
+    } catch (error) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not update ledger entry: $error')),
+      );
+    }
+  }
+
+  Future<void> _deleteEntry(
+    BuildContext context,
+    WidgetRef ref,
+    LedgerActivity activity,
+    PartySummary currentParty,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete ledger entry?'),
+        content: Text(
+          'This will remove ${formatCurrency(activity.amount)} from '
+          '${currentParty.name}’s manual ledger history and recalculate the '
+          'live balance. Bill entries cannot be deleted here.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Delete entry'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || activity.id == null) return;
+    try {
+      final repository = await ref.read(ledgerRepositoryProvider.future);
+      await repository.deleteManualLedgerEntry(
+        entryId: activity.id!,
+        partyId: party.id,
+      );
+      ref.invalidate(partyLedgerProvider(party.id));
+      ref.invalidate(partiesProvider);
+      if (context.mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('Ledger entry deleted.')));
+      }
+    } catch (error) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not delete ledger entry: $error')),
+      );
+    }
   }
 
   Future<void> _recordPayment(
@@ -251,10 +388,14 @@ class _CurrentBalanceCard extends StatelessWidget {
   }
 }
 
+enum _LedgerEntryAction { edit, delete }
+
 class _LedgerEntryCard extends StatelessWidget {
-  const _LedgerEntryCard({required this.activity});
+  const _LedgerEntryCard({required this.activity, this.onEdit, this.onDelete});
 
   final LedgerActivity activity;
+  final VoidCallback? onEdit;
+  final VoidCallback? onDelete;
 
   @override
   Widget build(BuildContext context) {
@@ -337,6 +478,27 @@ class _LedgerEntryCard extends StatelessWidget {
                     fontWeight: FontWeight.w800,
                   ),
                 ),
+                if (activity.isManuallyEditable)
+                  PopupMenuButton<_LedgerEntryAction>(
+                    tooltip: 'Ledger entry actions',
+                    onSelected: (action) {
+                      if (action == _LedgerEntryAction.edit) {
+                        onEdit?.call();
+                      } else {
+                        onDelete?.call();
+                      }
+                    },
+                    itemBuilder: (context) => const [
+                      PopupMenuItem(
+                        value: _LedgerEntryAction.edit,
+                        child: Text('Edit entry'),
+                      ),
+                      PopupMenuItem(
+                        value: _LedgerEntryAction.delete,
+                        child: Text('Delete entry'),
+                      ),
+                    ],
+                  ),
               ],
             ),
             if (activity.notes?.trim().isNotEmpty == true) ...[
@@ -451,6 +613,128 @@ class _PaymentInput {
 
   final double amount;
   final String? notes;
+}
+
+class _LedgerEntryEdit {
+  const _LedgerEntryEdit({
+    required this.amount,
+    required this.date,
+    this.notes,
+  });
+
+  final double amount;
+  final DateTime date;
+  final String? notes;
+}
+
+class _LedgerEntryEditDialog extends StatefulWidget {
+  const _LedgerEntryEditDialog({required this.activity});
+
+  final LedgerActivity activity;
+
+  @override
+  State<_LedgerEntryEditDialog> createState() => _LedgerEntryEditDialogState();
+}
+
+class _LedgerEntryEditDialogState extends State<_LedgerEntryEditDialog> {
+  final _formKey = GlobalKey<FormState>();
+  late final TextEditingController _amountController;
+  late final TextEditingController _notesController;
+  late DateTime _date;
+
+  @override
+  void initState() {
+    super.initState();
+    _amountController = TextEditingController(
+      text: widget.activity.amount.toStringAsFixed(2),
+    );
+    _notesController = TextEditingController(text: widget.activity.notes ?? '');
+    _date = widget.activity.createdAt.toLocal();
+  }
+
+  @override
+  void dispose() {
+    _amountController.dispose();
+    _notesController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Edit manual ledger entry'),
+      content: Form(
+        key: _formKey,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextFormField(
+              controller: _amountController,
+              autofocus: true,
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+              ),
+              decoration: const InputDecoration(
+                labelText: 'Amount',
+                prefixIcon: Icon(Icons.currency_rupee_rounded),
+              ),
+              validator: (value) {
+                final amount = double.tryParse(value?.trim() ?? '');
+                if (amount == null || !amount.isFinite || amount <= 0) {
+                  return 'Enter an amount greater than zero.';
+                }
+                return null;
+              },
+            ),
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              onPressed: _pickDate,
+              icon: const Icon(Icons.calendar_today_outlined),
+              label: Text(DateFormat('dd-MMM-yyyy').format(_date)),
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _notesController,
+              decoration: const InputDecoration(labelText: 'Note (optional)'),
+              maxLines: 2,
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () {
+            if (!_formKey.currentState!.validate()) return;
+            Navigator.pop(
+              context,
+              _LedgerEntryEdit(
+                amount: double.parse(_amountController.text.trim()),
+                date: _date,
+                notes: _notesController.text.trim().isEmpty
+                    ? null
+                    : _notesController.text.trim(),
+              ),
+            );
+          },
+          child: const Text('Save changes'),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _pickDate() async {
+    final date = await showDatePicker(
+      context: context,
+      initialDate: _date,
+      firstDate: DateTime(2000),
+      lastDate: DateTime(2100),
+    );
+    if (date != null) setState(() => _date = date);
+  }
 }
 
 class _PaymentDialog extends StatefulWidget {

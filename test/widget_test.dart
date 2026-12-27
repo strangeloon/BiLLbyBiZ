@@ -2,11 +2,13 @@ import 'package:credit_ledger_app/core/app.dart';
 import 'package:credit_ledger_app/core/database/ledger_repository.dart';
 import 'package:credit_ledger_app/features/ledger/providers/expense_providers.dart';
 import 'package:credit_ledger_app/features/bills/providers/bill_providers.dart';
+import 'package:credit_ledger_app/features/bills/data/invoice_numbering.dart';
 import 'package:credit_ledger_app/features/parties/providers/party_providers.dart';
 import 'package:credit_ledger_app/features/products/providers/product_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/date_symbol_data_local.dart';
+import 'package:material_ui/material_ui.dart';
 
 void main() {
   setUpAll(() => initializeDateFormatting('en_IN'));
@@ -50,6 +52,7 @@ void main() {
     expect(find.text('Asha Customer'), findsOneWidget);
     expect(find.text('9876543210'), findsOneWidget);
     expect(find.text('Bright Supplier'), findsOneWidget);
+    expect(find.byTooltip('Edit Asha Customer'), findsOneWidget);
 
     await tester.tap(find.text('Owes Me'));
     await tester.pump();
@@ -78,6 +81,8 @@ void main() {
                 amount: 250,
                 createdAt: DateTime.utc(2026, 1, 1),
                 runningBalance: 1450,
+                id: 1,
+                referenceBillId: 99,
                 billNumber: 'O-001',
                 billType: 'order',
               ),
@@ -86,6 +91,7 @@ void main() {
                 amount: 100,
                 createdAt: DateTime.utc(2026, 1, 2),
                 runningBalance: 1350,
+                id: 2,
                 notes: 'Part payment',
               ),
             ],
@@ -105,6 +111,12 @@ void main() {
     expect(find.text('Running balance'), findsNWidgets(2));
     expect(find.text('Payment In'), findsOneWidget);
     expect(find.text('Payment Out'), findsOneWidget);
+    expect(find.byTooltip('Edit party'), findsOneWidget);
+    expect(find.byTooltip('Ledger entry actions'), findsOneWidget);
+    await tester.tap(find.byTooltip('Ledger entry actions'));
+    await tester.pump();
+    expect(find.text('Edit entry'), findsOneWidget);
+    expect(find.text('Delete entry'), findsOneWidget);
   });
 
   testWidgets('add party form exposes name, phone, type, and opening balance', (
@@ -223,6 +235,9 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          billsProvider.overrideWithValue(
+            const AsyncData<List<BillRecord>>([]),
+          ),
           partiesProvider.overrideWithValue(
             const AsyncData<List<PartySummary>>([
               PartySummary(
@@ -259,9 +274,37 @@ void main() {
     expect(find.text('Order Bill'), findsOneWidget);
     expect(find.text('Purchase Bill'), findsOneWidget);
     expect(find.text('Invoice No.'), findsOneWidget);
+    expect(find.text('New'), findsOneWidget);
+    final customerFormField = find.ancestor(
+      of: find.text('Customer'),
+      matching: find.byType(DropdownButtonFormField<int>),
+    );
+    final customerDropdown = tester.widget<DropdownButton<int>>(
+      find.descendant(
+        of: customerFormField,
+        matching: find.byType(DropdownButton<int>),
+      ),
+    );
+    expect(customerDropdown.isExpanded, isTrue);
+    expect(
+      (customerDropdown.items!.single.child as Text).overflow,
+      TextOverflow.ellipsis,
+    );
     expect(find.text('HSN/SAC'), findsOneWidget);
     expect(find.text('GST %'), findsOneWidget);
     expect(find.text('Disc %'), findsOneWidget);
+    final invoiceFormField = find.ancestor(
+      of: find.text('Invoice No.'),
+      matching: find.byType(TextFormField),
+    );
+    final invoiceNumberField = tester.widget<TextField>(
+      find.descendant(of: invoiceFormField, matching: find.byType(TextField)),
+    );
+    expect(
+      invoiceNumberField.controller?.text,
+      generateNextInvoiceNumber(DateTime.now(), const []),
+    );
+    expect(invoiceNumberField.readOnly, isFalse);
     expect(
       find.text(
         'The invoice number, date, and tax details are saved with the bill.',

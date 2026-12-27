@@ -327,6 +327,7 @@ class PartySummary {
     required this.phone,
     required this.type,
     required this.balance,
+    this.openingBalance = 0,
     this.addressLine1,
     this.addressLine2,
     this.stateName,
@@ -340,6 +341,7 @@ class PartySummary {
   final String? phone;
   final PartyType type;
   final double balance;
+  final double openingBalance;
   final String? addressLine1;
   final String? addressLine2;
   final String? stateName;
@@ -354,6 +356,8 @@ class LedgerActivity {
     required this.amount,
     required this.createdAt,
     required this.runningBalance,
+    this.id,
+    this.referenceBillId,
     this.billNumber,
     this.billType,
     this.notes,
@@ -363,9 +367,16 @@ class LedgerActivity {
   final double amount;
   final DateTime createdAt;
   final double runningBalance;
+  final int? id;
+  final int? referenceBillId;
   final String? billNumber;
   final String? billType;
   final String? notes;
+
+  bool get isManuallyEditable =>
+      id != null &&
+      referenceBillId == null &&
+      const {'payment_in', 'payment_out', 'expense'}.contains(entryType);
 }
 
 class ExpenseRecord {
@@ -501,6 +512,17 @@ class LedgerRepository {
     await batch.commit(noResult: true);
   }
 
+  Future<bool> billNumberInUse(String billNumber) async {
+    final matches = await database.query(
+      'bills',
+      columns: ['id'],
+      where: 'bill_number = ? AND is_deleted = 0',
+      whereArgs: [billNumber.trim()],
+      limit: 1,
+    );
+    return matches.isNotEmpty;
+  }
+
   Future<List<ProductRecord>> listProducts() async {
     final rows = await database.query(
       'products',
@@ -527,15 +549,18 @@ class LedgerRepository {
     final rows = await database.query(
       'parties',
       columns: ['id', 'name'],
-      where: "type IN ('customer', 'both')",
+      where: "LOWER(TRIM(type)) IN ('customer', 'both')",
       orderBy: 'name COLLATE NOCASE',
     );
-    return rows
-        .map(
-          (row) =>
-              CustomerOption(id: row['id'] as int, name: row['name'] as String),
-        )
-        .toList();
+    final customersById = <int, CustomerOption>{};
+    for (final row in rows) {
+      final id = row['id'] as int;
+      customersById.putIfAbsent(
+        id,
+        () => CustomerOption(id: id, name: row['name'] as String),
+      );
+    }
+    return customersById.values.toList();
   }
 
   Future<List<CustomerPriceRecord>> listCustomerPrices(int productId) async {
@@ -574,6 +599,7 @@ class LedgerRepository {
         parties.name,
         parties.phone,
         parties.type,
+        parties.opening_balance,
         parties.address_line1,
         parties.address_line2,
         parties.state_name,
@@ -602,6 +628,7 @@ class LedgerRepository {
             phone: row['phone'] as String?,
             type: PartyType.values.byName(row['type'] as String),
             balance: (row['balance'] as num).toDouble(),
+            openingBalance: (row['opening_balance'] as num).toDouble(),
             addressLine1: row['address_line1'] as String?,
             addressLine2: row['address_line2'] as String?,
             stateName: row['state_name'] as String?,
@@ -628,10 +655,12 @@ class LedgerRepository {
     final rows = await database.rawQuery(
       '''
       SELECT
+        ledger_entries.id,
         ledger_entries.entry_type,
         ledger_entries.amount,
         ledger_entries.created_at,
         ledger_entries.notes,
+        ledger_entries.reference_bill_id,
         bills.bill_number,
         bills.bill_type
       FROM ledger_entries
@@ -651,10 +680,12 @@ class LedgerRepository {
         _ => 0,
       };
       return LedgerActivity(
+        id: row['id'] as int,
         entryType: entryType,
         amount: amount,
         createdAt: DateTime.parse(row['created_at'] as String),
         runningBalance: runningBalance,
+        referenceBillId: row['reference_bill_id'] as int?,
         billNumber: row['bill_number'] as String?,
         billType: row['bill_type'] as String?,
         notes: row['notes'] as String?,
@@ -687,6 +718,115 @@ class LedgerRepository {
       'udyam_no': udyamNo,
       'opening_balance': openingBalance,
       'updated_at': _now(),
+    });
+  }
+
+  Future<void> updateParty({
+    required int id,
+    required String name,
+    required PartyType type,
+    required double openingBalance,
+    String? phone,
+    String? addressLine1,
+    String? addressLine2,
+    String? stateName,
+    String? stateCode,
+    String? gstin,
+    String? udyamNo,
+  }) async {
+    final trimmedName = name.trim();
+    if (trimmedName.isEmpty) {
+      throw ArgumentError.value(name, 'name', 'Party name is required.');
+    }
+    _requireFinite(openingBalance, 'openingBalance');
+    final updated = await database.update(
+      'parties',
+      {
+        'name': trimmedName,
+        'phone': phone?.trim().isEmpty == true ? null : phone?.trim(),
+        'type': type.name,
+        'address_line1': addressLine1?.trim().isEmpty == true
+            ? null
+            : addressLine1?.trim(),
+        'address_line2': addressLine2?.trim().isEmpty == true
+            ? null
+            : addressLine2?.trim(),
+        'state_name': stateName?.trim().isEmpty == true
+            ? null
+            : stateName?.trim(),
+        'state_code': stateCode?.trim().isEmpty == true
+            ? null
+            : stateCode?.trim(),
+        'gstin': gstin?.trim().isEmpty == true ? null : gstin?.trim(),
+        'udyam_no': udyamNo?.trim().isEmpty == true ? null : udyamNo?.trim(),
+        'opening_balance': openingBalance,
+        'updated_at': _now(),
+        'sync_status': 'pending',
+      },
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+    if (updated == 0) {
+      throw StateError('Party $id does not exist.');
+    }
+  }
+
+  Future<void> updateManualLedgerEntry({
+    required int entryId,
+    required int partyId,
+    required double amount,
+    required DateTime entryDate,
+    String? notes,
+  }) async {
+    _requireFinite(amount, 'amount');
+    final roundedAmount = _roundCurrency(amount);
+    if (roundedAmount <= 0) {
+      throw ArgumentError.value(amount, 'amount', 'Amount must be positive.');
+    }
+    await database.transaction((transaction) async {
+      final updated = await transaction.update(
+        'ledger_entries',
+        {
+          'amount': roundedAmount,
+          'created_at': entryDate.toUtc().toIso8601String(),
+          'notes': notes?.trim().isEmpty == true ? null : notes?.trim(),
+          'sync_status': 'pending',
+        },
+        where: '''
+          id = ? AND party_id = ? AND reference_bill_id IS NULL
+          AND entry_type IN ('payment_in', 'payment_out', 'expense')
+          AND is_deleted = 0
+        ''',
+        whereArgs: [entryId, partyId],
+      );
+      if (updated == 0) {
+        throw StateError(
+          'Only active manual payments or party expenses can be edited.',
+        );
+      }
+    });
+  }
+
+  Future<void> deleteManualLedgerEntry({
+    required int entryId,
+    required int partyId,
+  }) async {
+    await database.transaction((transaction) async {
+      final updated = await transaction.update(
+        'ledger_entries',
+        {'is_deleted': 1, 'sync_status': 'pending'},
+        where: '''
+          id = ? AND party_id = ? AND reference_bill_id IS NULL
+          AND entry_type IN ('payment_in', 'payment_out', 'expense')
+          AND is_deleted = 0
+        ''',
+        whereArgs: [entryId, partyId],
+      );
+      if (updated == 0) {
+        throw StateError(
+          'Only active manual payments or party expenses can be deleted.',
+        );
+      }
     });
   }
 
@@ -857,6 +997,7 @@ class LedgerRepository {
     }
 
     return database.transaction((transaction) async {
+      await _ensureBillNumberAvailable(transaction, draft.billNumber.trim());
       var hasNegativeStock = false;
       for (final preparedLine in lines) {
         final line = preparedLine.line;
@@ -1177,6 +1318,11 @@ class LedgerRepository {
 
     return database.transaction((transaction) async {
       final bill = await _activeBill(transaction, billId);
+      await _ensureBillNumberAvailable(
+        transaction,
+        billNumber.trim(),
+        excludingBillId: billId,
+      );
       final paidAmount = (bill['paid_amount'] as num).toDouble();
       if (paidAmount > totalAmount) {
         throw ArgumentError.value(
@@ -1653,7 +1799,31 @@ class LedgerRepository {
     if (rows.isEmpty) {
       throw StateError('Bill $billId does not exist.');
     }
+
     return rows.single;
+  }
+
+  Future<void> _ensureBillNumberAvailable(
+    Transaction transaction,
+    String billNumber, {
+    int? excludingBillId,
+  }) async {
+    final where = excludingBillId == null
+        ? 'bill_number = ? AND is_deleted = 0'
+        : 'bill_number = ? AND is_deleted = 0 AND id != ?';
+    final whereArgs = excludingBillId == null
+        ? <Object?>[billNumber]
+        : <Object?>[billNumber, excludingBillId];
+    final matches = await transaction.query(
+      'bills',
+      columns: ['id'],
+      where: where,
+      whereArgs: whereArgs,
+      limit: 1,
+    );
+    if (matches.isNotEmpty) {
+      throw StateError('Invoice number "$billNumber" is already in use.');
+    }
   }
 
   Future<void> _insertBillPayment(

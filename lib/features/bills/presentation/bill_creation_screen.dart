@@ -1,6 +1,7 @@
 import 'package:credit_ledger_app/core/database/ledger_repository.dart';
 import 'package:credit_ledger_app/core/formatting/formatters.dart';
 import 'package:credit_ledger_app/features/bills/data/bill_invoice_service.dart';
+import 'package:credit_ledger_app/features/bills/data/invoice_numbering.dart';
 import 'package:credit_ledger_app/features/bills/presentation/bill_preview_screen.dart';
 import 'package:credit_ledger_app/features/bills/providers/bill_providers.dart';
 import 'package:credit_ledger_app/features/parties/providers/party_providers.dart';
@@ -42,12 +43,17 @@ class _BillCreationScreenState extends ConsumerState<BillCreationScreen> {
   late DateTime _billDate;
   int? _selectedPartyId;
   bool _saving = false;
+  bool _loadingInvoiceNumber = true;
+  bool _invoiceNumberManuallyEdited = false;
+  int _invoiceNumberRequest = 0;
 
   @override
   void initState() {
     super.initState();
     _billDate = DateTime.now();
-    _invoiceNumberController.text = _newBillNumber(_type, _billDate);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _refreshGeneratedInvoiceNumber();
+    });
   }
 
   @override
@@ -102,7 +108,7 @@ class _BillCreationScreenState extends ConsumerState<BillCreationScreen> {
         child: Padding(
           padding: const EdgeInsets.fromLTRB(20, 10, 20, 12),
           child: FilledButton.icon(
-            onPressed: _saving
+            onPressed: _saving || _loadingInvoiceNumber
                 ? null
                 : () {
                     final partyList = parties.asData?.value;
@@ -111,13 +117,19 @@ class _BillCreationScreenState extends ConsumerState<BillCreationScreen> {
                       _saveBill(partyList, productList);
                     }
                   },
-            icon: _saving
+            icon: _saving || _loadingInvoiceNumber
                 ? const SizedBox.square(
                     dimension: 18,
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
                 : const Icon(Icons.picture_as_pdf_outlined),
-            label: Text(_saving ? 'Saving bill...' : 'Save & Preview PDF'),
+            label: Text(
+              _saving
+                  ? 'Saving bill...'
+                  : _loadingInvoiceNumber
+                  ? 'Preparing invoice number...'
+                  : 'Save & Preview PDF',
+            ),
             style: FilledButton.styleFrom(
               minimumSize: const Size.fromHeight(52),
             ),
@@ -185,16 +197,26 @@ class _BillCreationScreenState extends ConsumerState<BillCreationScreen> {
                             labelText: 'Invoice No.',
                             prefixIcon: Icon(Icons.numbers_outlined),
                           ),
+                          onChanged: (_) {
+                            _invoiceNumberManuallyEdited = true;
+                          },
                           validator: (value) => value?.trim().isNotEmpty == true
                               ? null
                               : 'Enter an invoice number.',
                         ),
                       ),
                       const SizedBox(width: 10),
-                      OutlinedButton.icon(
-                        onPressed: _pickBillDate,
-                        icon: const Icon(Icons.calendar_today_outlined),
-                        label: Text(DateFormat('dd-MMM-yy').format(_billDate)),
+                      Flexible(
+                        child: OutlinedButton.icon(
+                          onPressed: _pickBillDate,
+                          icon: const Icon(Icons.calendar_today_outlined),
+                          label: Text(
+                            DateFormat('dd-MMM-yy').format(_billDate),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            softWrap: false,
+                          ),
+                        ),
                       ),
                     ],
                   ),
@@ -233,6 +255,7 @@ class _BillCreationScreenState extends ConsumerState<BillCreationScreen> {
                     children: [
                       Expanded(
                         child: DropdownButtonFormField<int>(
+                          isExpanded: true,
                           initialValue: _selectedPartyId,
                           decoration: InputDecoration(
                             labelText: _type == BillType.order
@@ -248,7 +271,9 @@ class _BillCreationScreenState extends ConsumerState<BillCreationScreen> {
                                     party.phone?.trim().isNotEmpty == true
                                         ? '${party.name} · ${party.phone}'
                                         : party.name,
+                                    maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
+                                    softWrap: false,
                                   ),
                                 ),
                               )
@@ -262,7 +287,7 @@ class _BillCreationScreenState extends ConsumerState<BillCreationScreen> {
                       OutlinedButton.icon(
                         onPressed: _saving ? null : _addParty,
                         icon: const Icon(Icons.add),
-                        label: const Text('New'),
+                        label: const Text('New', maxLines: 1, softWrap: false),
                       ),
                     ],
                   ),
@@ -565,13 +590,7 @@ class _BillCreationScreenState extends ConsumerState<BillCreationScreen> {
   }
 
   void _changeBillType(BillType type) {
-    final previousPrefix = _type == BillType.purchase ? 'PUR-' : 'ORD-';
-    final nextPrefix = type == BillType.purchase ? 'PUR-' : 'ORD-';
     setState(() {
-      if (_invoiceNumberController.text.startsWith(previousPrefix)) {
-        _invoiceNumberController.text =
-            '$nextPrefix${_invoiceNumberController.text.substring(previousPrefix.length)}';
-      }
       _type = type;
       final party = _selectedPartyId == null
           ? null
@@ -627,6 +646,38 @@ class _BillCreationScreenState extends ConsumerState<BillCreationScreen> {
     );
     if (picked != null) {
       setState(() => _billDate = picked);
+      _refreshGeneratedInvoiceNumber(picked);
+    }
+  }
+
+  Future<void> _refreshGeneratedInvoiceNumber([DateTime? billDate]) async {
+    final date = billDate ?? _billDate;
+    final request = ++_invoiceNumberRequest;
+    if (!_invoiceNumberManuallyEdited && mounted) {
+      setState(() => _loadingInvoiceNumber = true);
+    }
+    try {
+      final bills = await ref.read(billsProvider.future);
+      if (!mounted ||
+          request != _invoiceNumberRequest ||
+          _invoiceNumberManuallyEdited ||
+          _billDate != date) {
+        return;
+      }
+      setState(() {
+        _invoiceNumberController.text = generateNextInvoiceNumber(
+          date,
+          bills.map((bill) => bill.billNumber),
+        );
+      });
+    } catch (error) {
+      if (mounted && request == _invoiceNumberRequest) {
+        _showMessage('Could not generate an invoice number: $error');
+      }
+    } finally {
+      if (mounted && request == _invoiceNumberRequest) {
+        setState(() => _loadingInvoiceNumber = false);
+      }
     }
   }
 
@@ -670,7 +721,9 @@ class _BillCreationScreenState extends ConsumerState<BillCreationScreen> {
     List<PartySummary> parties,
     List<ProductRecord> products,
   ) async {
-    if (_saving || !_formKey.currentState!.validate()) {
+    if (_saving ||
+        _loadingInvoiceNumber ||
+        !_formKey.currentState!.validate()) {
       return;
     }
     final partyId = _selectedPartyId;
@@ -727,11 +780,15 @@ class _BillCreationScreenState extends ConsumerState<BillCreationScreen> {
       _showMessage('Enter reference dates as DD-MMM-YY or YYYY-MM-DD.');
       return;
     }
+    setState(() => _saving = true);
     late final BusinessSettings settings;
     try {
       settings = await ref.read(businessSettingsProvider.future);
     } catch (error) {
       _showMessage('Could not load seller settings: $error');
+      if (mounted) {
+        setState(() => _saving = false);
+      }
       return;
     }
     final invoice = BillInvoiceData(
@@ -776,12 +833,14 @@ class _BillCreationScreenState extends ConsumerState<BillCreationScreen> {
       totalQuantity: totals.totalQuantity,
     );
 
-    setState(() => _saving = true);
     SavedInvoiceFile? savedFile;
     var billWasSaved = false;
     var hasNegativeStock = false;
     try {
       final repository = await ref.read(ledgerRepositoryProvider.future);
+      if (await repository.billNumberInUse(billNumber)) {
+        throw StateError('Invoice number "$billNumber" is already in use.');
+      }
       savedFile = await _invoiceService.createAndSave(invoice);
       final savedBill = await repository.saveBill(
         BillDraft(
@@ -814,6 +873,7 @@ class _BillCreationScreenState extends ConsumerState<BillCreationScreen> {
       if (!mounted) {
         return;
       }
+      _resetDraft();
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (context) => BillPreviewScreen(
@@ -845,6 +905,30 @@ class _BillCreationScreenState extends ConsumerState<BillCreationScreen> {
         setState(() => _saving = false);
       }
     }
+  }
+
+  void _resetDraft() {
+    _formKey.currentState?.reset();
+    for (final line in _lines) {
+      line.dispose();
+    }
+    _lines
+      ..clear()
+      ..add(_BillLineEntry());
+    final billDate = DateTime.now();
+    setState(() {
+      _type = BillType.order;
+      _billDate = billDate;
+      _selectedPartyId = null;
+      _paidController.text = '0';
+      _invoiceNumberController.clear();
+      _invoiceNumberManuallyEdited = false;
+      _loadingInvoiceNumber = true;
+      for (final controller in _metadataControllers.values) {
+        controller.clear();
+      }
+    });
+    _refreshGeneratedInvoiceNumber(billDate);
   }
 
   double _lineTotal(_BillLineEntry line) {
@@ -922,16 +1006,6 @@ class _BillCreationScreenState extends ConsumerState<BillCreationScreen> {
 
   static double _roundCurrency(double value) =>
       (value * 100).roundToDouble() / 100;
-
-  static String _newBillNumber(BillType type, DateTime date) {
-    final prefix = type == BillType.purchase ? 'PUR' : 'ORD';
-    final stamp = DateFormat('yyyyMMdd-HHmmss').format(date);
-    final micros = (date.microsecondsSinceEpoch % 1000000).toString().padLeft(
-      6,
-      '0',
-    );
-    return '$prefix-$stamp-$micros';
-  }
 
   void _showMessage(String message) {
     if (!mounted) {

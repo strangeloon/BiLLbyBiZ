@@ -10,6 +10,7 @@ final productsProvider = FutureProvider<List<ProductRecord>>((ref) async {
 final productCustomersProvider = FutureProvider<List<CustomerOption>>((
   ref,
 ) async {
+  ref.watch(partiesProvider);
   final repository = await ref.watch(ledgerRepositoryProvider.future);
   return repository.listCustomers();
 });

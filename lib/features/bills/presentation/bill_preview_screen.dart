@@ -23,10 +23,18 @@ class BillPreviewScreen extends StatefulWidget {
 }
 
 class _BillPreviewScreenState extends State<BillPreviewScreen> {
+  final _previewKey = GlobalKey();
+  final _transformationController = TransformationController();
   bool _sharing = false;
   bool _printing = false;
 
   String get _fileName => '${widget.invoice.billNumber}.pdf';
+
+  @override
+  void dispose() {
+    _transformationController.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -35,15 +43,58 @@ class _BillPreviewScreenState extends State<BillPreviewScreen> {
       body: Column(
         children: [
           Expanded(
-            child: PdfPreview(
-              build: (_) async => widget.pdfBytes,
-              initialPageFormat: PdfPageFormat.a4,
-              allowPrinting: false,
-              allowSharing: false,
-              canChangePageFormat: false,
-              canChangeOrientation: false,
-              canDebug: false,
-              pdfFileName: _fileName,
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: GestureDetector(
+                    onDoubleTap: _toggleZoom,
+                    child: InteractiveViewer(
+                      key: _previewKey,
+                      transformationController: _transformationController,
+                      minScale: 1.0,
+                      maxScale: 4.0,
+                      child: PdfPreview(
+                        build: (_) async => widget.pdfBytes,
+                        initialPageFormat: PdfPageFormat.a4,
+                        allowPrinting: false,
+                        allowSharing: false,
+                        canChangePageFormat: false,
+                        canChangeOrientation: false,
+                        canDebug: false,
+                        pdfFileName: _fileName,
+                      ),
+                    ),
+                  ),
+                ),
+                Positioned(
+                  top: 12,
+                  right: 12,
+                  child: Material(
+                    elevation: 3,
+                    borderRadius: BorderRadius.circular(14),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          tooltip: 'Zoom out',
+                          onPressed: () => _changeZoom(-0.5),
+                          icon: const Icon(Icons.zoom_out),
+                        ),
+                        IconButton(
+                          tooltip: 'Reset zoom',
+                          onPressed: () => _zoomTo(1),
+                          icon: const Icon(Icons.fit_screen),
+                        ),
+                        IconButton(
+                          tooltip: 'Zoom in',
+                          onPressed: () => _changeZoom(0.5),
+                          icon: const Icon(Icons.zoom_in),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
           SafeArea(
@@ -93,6 +144,34 @@ class _BillPreviewScreenState extends State<BillPreviewScreen> {
         ],
       ),
     );
+  }
+
+  void _toggleZoom() {
+    final currentScale = _transformationController.value.getMaxScaleOnAxis();
+    _zoomTo(currentScale > 1.05 ? 1 : 2);
+  }
+
+  void _changeZoom(double amount) {
+    final currentScale = _transformationController.value.getMaxScaleOnAxis();
+    _zoomTo((currentScale + amount).clamp(1.0, 4.0).toDouble());
+  }
+
+  void _zoomTo(double scale) {
+    final renderObject = _previewKey.currentContext?.findRenderObject();
+    if (renderObject is! RenderBox || !renderObject.hasSize) {
+      return;
+    }
+    final currentScale = _transformationController.value.getMaxScaleOnAxis();
+    if (currentScale == scale) {
+      return;
+    }
+    final viewportCenter = renderObject.size.center(Offset.zero);
+    final sceneCenter = _transformationController.toScene(viewportCenter);
+    final scaleFactor = scale / currentScale;
+    _transformationController.value = _transformationController.value.clone()
+      ..translateByDouble(sceneCenter.dx, sceneCenter.dy, 0, 1)
+      ..scaleByDouble(scaleFactor, scaleFactor, scaleFactor, 1)
+      ..translateByDouble(-sceneCenter.dx, -sceneCenter.dy, 0, 1);
   }
 
   Future<void> _sharePdf() async {
