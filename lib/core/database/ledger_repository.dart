@@ -206,6 +206,7 @@ class BillRecord {
     required this.status,
     required this.pdfPath,
     required this.lines,
+    this.isActive = true,
     this.deliveryNote,
     this.paymentTerms,
     this.supplierRef,
@@ -240,6 +241,7 @@ class BillRecord {
   final double totalAmount;
   final double paidAmount;
   final String status;
+  final bool isActive;
   final String? pdfPath;
   final List<BillItemRecord> lines;
   final String? deliveryNote;
@@ -419,6 +421,16 @@ class ProductRecord {
   bool get isLowStock => stockQuantity <= reorderLevel;
 }
 
+class ProductDeletionResult {
+  const ProductDeletionResult({
+    required this.deleted,
+    this.activeBillNumbers = const [],
+  });
+
+  final bool deleted;
+  final List<String> activeBillNumbers;
+}
+
 class CustomerOption {
   const CustomerOption({required this.id, required this.name});
 
@@ -487,10 +499,153 @@ class BusinessSettings {
   }
 }
 
+class ArchiveRetentionSettings {
+  const ArchiveRetentionSettings({
+    this.autoPurgeEnabled = false,
+    this.retentionUnit = 'never',
+    this.retentionValue = 1,
+    this.lastArchivePurgeAt,
+  });
+
+  final bool autoPurgeEnabled;
+  final String retentionUnit;
+  final int retentionValue;
+  final DateTime? lastArchivePurgeAt;
+}
+
 class LedgerRepository {
   const LedgerRepository(this.database);
 
   final Database database;
+
+  Future<ArchiveRetentionSettings> archiveRetentionSettings() async {
+    final rows = await database.query('app_settings');
+    final values = <String, String>{
+      for (final row in rows)
+        row['setting_key'] as String: row['setting_value'] as String,
+    };
+    return _archiveRetentionSettingsFrom(values);
+  }
+
+  Future<void> saveArchiveRetentionSettings(
+    ArchiveRetentionSettings settings,
+  ) async {
+    if (!const {
+      'never',
+      'days',
+      'months',
+      'years',
+    }.contains(settings.retentionUnit)) {
+      throw ArgumentError.value(
+        settings.retentionUnit,
+        'retentionUnit',
+        'Must be never, days, months, or years.',
+      );
+    }
+    if (settings.retentionValue < 1) {
+      throw ArgumentError.value(
+        settings.retentionValue,
+        'retentionValue',
+        'Must be a positive integer.',
+      );
+    }
+    final values = {
+      'archive_auto_purge_enabled': settings.autoPurgeEnabled.toString(),
+      'archive_retention_unit': settings.retentionUnit,
+      'archive_retention_value': settings.retentionValue.toString(),
+    };
+    final batch = database.batch();
+    for (final entry in values.entries) {
+      batch.insert('app_settings', {
+        'setting_key': entry.key,
+        'setting_value': entry.value,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+    }
+    await batch.commit(noResult: true);
+  }
+
+  Future<int> purgeArchivedBills({
+    DateTime? now,
+    bool manual = false,
+    bool allArchived = false,
+  }) async {
+    if (allArchived && !manual) {
+      throw ArgumentError.value(
+        allArchived,
+        'allArchived',
+        'The all-archives purge is available only for manual runs.',
+      );
+    }
+    final currentTime = now ?? DateTime.now();
+    return database.transaction((transaction) async {
+      final settingsRows = await transaction.query('app_settings');
+      final settingsValues = <String, String>{
+        for (final row in settingsRows)
+          row['setting_key'] as String: row['setting_value'] as String,
+      };
+      final settings = _archiveRetentionSettingsFrom(settingsValues);
+      if (!manual &&
+          (!settings.autoPurgeEnabled || settings.retentionUnit == 'never')) {
+        return 0;
+      }
+
+      final cutoffDate = _archiveCutoffDate(
+        currentTime,
+        settings.retentionUnit,
+        settings.retentionValue,
+      );
+      final ageFilter = allArchived
+          ? ''
+          : '''
+            AND date(
+              CASE
+                WHEN date(updated_at) > date(bill_date) THEN updated_at
+                ELSE bill_date
+              END
+            ) < date(?)
+          ''';
+      final billRows = await transaction.rawQuery('''
+        SELECT id
+        FROM bills
+        WHERE is_deleted = 0
+          AND (
+            is_active = 0
+            OR LOWER(TRIM(status)) IN ('inactive', 'archived')
+          )
+          AND LOWER(TRIM(status)) NOT IN ('active', 'draft')
+          $ageFilter
+        ''', allArchived ? const [] : [cutoffDate.toIso8601String()]);
+      final billIds = billRows
+          .map((row) => row['id'] as int)
+          .toList(growable: false);
+      if (billIds.isNotEmpty) {
+        final nowUtc = currentTime.toUtc().toIso8601String();
+        for (var start = 0; start < billIds.length; start += 300) {
+          final chunk = billIds.skip(start).take(300).toList();
+          final placeholders = List.filled(chunk.length, '?').join(', ');
+          await transaction.rawUpdate('''
+            UPDATE bill_items
+            SET is_deleted = 1
+            WHERE bill_id IN ($placeholders) AND is_deleted = 0
+            ''', chunk);
+          await transaction.rawUpdate(
+            '''
+            UPDATE bills
+            SET is_deleted = 1, sync_status = 'pending', updated_at = ?
+            WHERE id IN ($placeholders) AND is_deleted = 0
+            ''',
+            [nowUtc, ...chunk],
+          );
+        }
+      }
+
+      await transaction.insert('app_settings', {
+        'setting_key': 'last_archive_purge_at',
+        'setting_value': currentTime.toUtc().toIso8601String(),
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      return billIds.length;
+    });
+  }
 
   Future<BusinessSettings> businessSettings() async {
     final rows = await database.query('app_settings');
@@ -549,7 +704,7 @@ class LedgerRepository {
     final rows = await database.query(
       'parties',
       columns: ['id', 'name'],
-      where: "LOWER(TRIM(type)) IN ('customer', 'both')",
+      where: "is_active = 1 AND LOWER(TRIM(type)) IN ('customer', 'both')",
       orderBy: 'name COLLATE NOCASE',
     );
     final customersById = <int, CustomerOption>{};
@@ -575,6 +730,8 @@ class LedgerRepository {
       FROM customer_prices
       JOIN parties ON parties.id = customer_prices.party_id
       WHERE customer_prices.product_id = ?
+        AND customer_prices.is_deleted = 0
+        AND parties.is_active = 1
       ORDER BY parties.name COLLATE NOCASE
       ''',
       [productId],
@@ -617,6 +774,7 @@ class LedgerRepository {
       LEFT JOIN ledger_entries
         ON ledger_entries.party_id = parties.id
        AND ledger_entries.is_deleted = 0
+      WHERE parties.is_active = 1
       GROUP BY parties.id
       ORDER BY parties.name COLLATE NOCASE
     ''');
@@ -771,6 +929,51 @@ class LedgerRepository {
     }
   }
 
+  Future<bool> deleteParty(int id) async {
+    return database.transaction((transaction) async {
+      final parties = await transaction.query(
+        'parties',
+        columns: ['id', 'is_active'],
+        where: 'id = ?',
+        whereArgs: [id],
+        limit: 1,
+      );
+      if (parties.isEmpty) {
+        throw StateError('Party $id does not exist.');
+      }
+      await transaction.update(
+        'customer_prices',
+        {'is_deleted': 1, 'sync_status': 'pending'},
+        where: 'party_id = ?',
+        whereArgs: [id],
+      );
+      await transaction.update(
+        'bills',
+        {'is_active': 0, 'sync_status': 'pending', 'updated_at': _now()},
+        where: 'party_id = ?',
+        whereArgs: [id],
+      );
+      await transaction.update(
+        'ledger_entries',
+        {'is_deleted': 1, 'sync_status': 'pending'},
+        where: 'party_id = ?',
+        whereArgs: [id],
+      );
+      await transaction.update(
+        'parties',
+        {
+          'is_active': 0,
+          'opening_balance': 0,
+          'updated_at': _now(),
+          'sync_status': 'pending',
+        },
+        where: 'id = ?',
+        whereArgs: [id],
+      );
+      return true;
+    });
+  }
+
   Future<void> updateManualLedgerEntry({
     required int entryId,
     required int partyId,
@@ -871,6 +1074,64 @@ class LedgerRepository {
     }
   }
 
+  Future<ProductDeletionResult> deleteProduct(int id) async {
+    return database.transaction((transaction) async {
+      final products = await transaction.query(
+        'products',
+        columns: ['id'],
+        where: 'id = ?',
+        whereArgs: [id],
+        limit: 1,
+      );
+      if (products.isEmpty) {
+        throw StateError('Product $id does not exist.');
+      }
+
+      final activeBills = await transaction.rawQuery(
+        '''
+        SELECT DISTINCT bills.bill_number
+        FROM bill_items
+        JOIN bills ON bills.id = bill_items.bill_id
+        WHERE bill_items.product_id = ?
+          AND bill_items.is_deleted = 0
+          AND bills.is_deleted = 0
+          AND bills.is_active = 1
+          AND LOWER(TRIM(bills.status)) NOT IN ('inactive', 'reversed', 'deleted')
+        ORDER BY bills.bill_number COLLATE NOCASE
+        ''',
+        [id],
+      );
+      if (activeBills.isNotEmpty) {
+        return ProductDeletionResult(
+          deleted: false,
+          activeBillNumbers: activeBills
+              .map((bill) => bill['bill_number'] as String)
+              .toList(),
+        );
+      }
+
+      await transaction.delete(
+        'customer_prices',
+        where: 'product_id = ?',
+        whereArgs: [id],
+      );
+      await transaction.delete(
+        'bill_items',
+        where: 'product_id = ?',
+        whereArgs: [id],
+      );
+      final deleted = await transaction.delete(
+        'products',
+        where: 'id = ?',
+        whereArgs: [id],
+      );
+      if (deleted == 0) {
+        throw StateError('Product $id does not exist.');
+      }
+      return const ProductDeletionResult(deleted: true);
+    });
+  }
+
   Future<int> createProduct({
     required String name,
     required String unit,
@@ -922,6 +1183,7 @@ class LedgerRepository {
       'custom_price': customPrice,
       'updated_at': _now(),
       'sync_status': 'pending',
+      'is_deleted': 0,
     };
     if (existing.isNotEmpty) {
       final id = existing.first['id'] as int;
@@ -962,6 +1224,7 @@ class LedgerRepository {
       LEFT JOIN customer_prices
         ON customer_prices.product_id = products.id
        AND customer_prices.party_id = ?
+       AND customer_prices.is_deleted = 0
       WHERE products.id = ?
       ''',
       [partyId, productId],
@@ -997,6 +1260,16 @@ class LedgerRepository {
     }
 
     return database.transaction((transaction) async {
+      final parties = await transaction.query(
+        'parties',
+        columns: ['id'],
+        where: 'id = ? AND is_active = 1',
+        whereArgs: [draft.partyId],
+        limit: 1,
+      );
+      if (parties.isEmpty) {
+        throw StateError('Party ${draft.partyId} is not active.');
+      }
       await _ensureBillNumberAvailable(transaction, draft.billNumber.trim());
       var hasNegativeStock = false;
       for (final preparedLine in lines) {
@@ -1113,6 +1386,7 @@ class LedgerRepository {
         bills.total_amount,
         bills.paid_amount,
         bills.status,
+        bills.is_active,
         bills.pdf_path,
         bills.delivery_note,
         bills.payment_terms,
@@ -1162,6 +1436,7 @@ class LedgerRepository {
         bills.total_amount,
         bills.paid_amount,
         bills.status,
+        bills.is_active,
         bills.pdf_path,
         bills.delivery_note,
         bills.payment_terms,
@@ -1334,12 +1609,12 @@ class LedgerRepository {
       final parties = await transaction.query(
         'parties',
         columns: ['id'],
-        where: 'id = ?',
+        where: 'id = ? AND is_active = 1',
         whereArgs: [partyId],
         limit: 1,
       );
       if (parties.isEmpty) {
-        throw StateError('Party $partyId does not exist.');
+        throw StateError('Party $partyId is not active.');
       }
 
       final type = bill['bill_type'] as String;
@@ -1729,6 +2004,7 @@ class LedgerRepository {
       totalAmount: (row['total_amount'] as num).toDouble(),
       paidAmount: (row['paid_amount'] as num).toDouble(),
       status: row['status'] as String,
+      isActive: (row['is_active'] as int) == 1,
       pdfPath: row['pdf_path'] as String?,
       deliveryNote: row['delivery_note'] as String?,
       paymentTerms: row['payment_terms'] as String?,
@@ -1792,7 +2068,7 @@ class LedgerRepository {
   ) async {
     final rows = await transaction.query(
       'bills',
-      where: 'id = ? AND is_deleted = 0',
+      where: 'id = ? AND is_deleted = 0 AND is_active = 1',
       whereArgs: [billId],
       limit: 1,
     );
@@ -1883,6 +2159,67 @@ class LedgerRepository {
   }
 
   static String _now() => DateTime.now().toUtc().toIso8601String();
+
+  static ArchiveRetentionSettings _archiveRetentionSettingsFrom(
+    Map<String, String> values,
+  ) {
+    final enabledValue = values['archive_auto_purge_enabled'] ?? 'false';
+    final autoPurgeEnabled = switch (enabledValue) {
+      'true' || '1' => true,
+      'false' || '0' => false,
+      _ => throw FormatException(
+        'Invalid archive_auto_purge_enabled value: $enabledValue.',
+      ),
+    };
+    final unit = values['archive_retention_unit'] ?? 'never';
+    if (!const {'never', 'days', 'months', 'years'}.contains(unit)) {
+      throw FormatException('Invalid archive_retention_unit value: $unit.');
+    }
+    final valueText = values['archive_retention_value'] ?? '1';
+    final retentionValue = int.tryParse(valueText);
+    if (retentionValue == null || retentionValue < 1) {
+      throw FormatException('Invalid archive_retention_value: $valueText.');
+    }
+    final lastPurgeText = values['last_archive_purge_at'];
+    final lastPurgeAt = lastPurgeText == null
+        ? null
+        : DateTime.tryParse(lastPurgeText);
+    if (lastPurgeText != null && lastPurgeAt == null) {
+      throw FormatException(
+        'Invalid last_archive_purge_at value: $lastPurgeText.',
+      );
+    }
+    return ArchiveRetentionSettings(
+      autoPurgeEnabled: autoPurgeEnabled,
+      retentionUnit: unit,
+      retentionValue: retentionValue,
+      lastArchivePurgeAt: lastPurgeAt,
+    );
+  }
+
+  static DateTime _archiveCutoffDate(DateTime now, String unit, int value) {
+    final today = DateTime(now.year, now.month, now.day);
+    switch (unit) {
+      case 'days':
+        return today.subtract(Duration(days: value));
+      case 'months':
+        return _subtractCalendarMonths(today, value);
+      case 'years':
+        return _subtractCalendarMonths(today, value * 12);
+      case 'never':
+        return today;
+      default:
+        throw ArgumentError.value(unit, 'unit');
+    }
+  }
+
+  static DateTime _subtractCalendarMonths(DateTime date, int months) {
+    final monthIndex = date.year * 12 + date.month - 1 - months;
+    final year = monthIndex ~/ 12;
+    final month = monthIndex % 12 + 1;
+    final lastDay = DateTime(year, month + 1, 0).day;
+    return DateTime(year, month, date.day.clamp(1, lastDay));
+  }
 }
 
 extension on LedgerEntryType {

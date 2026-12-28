@@ -1,7 +1,57 @@
 import 'package:credit_ledger_app/core/database/ledger_repository.dart';
+import 'package:credit_ledger_app/features/bills/providers/bill_providers.dart';
 import 'package:credit_ledger_app/features/parties/providers/party_providers.dart';
+import 'package:credit_ledger_app/features/products/providers/product_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+
+enum PartyFormResult { updated, deleted }
+
+Future<bool> confirmAndDeleteParty(
+  BuildContext context,
+  WidgetRef ref,
+  PartySummary party,
+) async {
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: Text('Delete ${party.name}?'),
+      content: const Text(
+        'Related bills will move to Archived, custom rates will be removed, '
+        'and this party’s opening balance and Khata entries will be cleared. '
+        'Historical bills remain available in Archived.',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(true),
+          child: const Text('Delete'),
+        ),
+      ],
+    ),
+  );
+  if (confirmed != true || !context.mounted) return false;
+
+  try {
+    final repository = await ref.read(ledgerRepositoryProvider.future);
+    await repository.deleteParty(party.id);
+    if (!context.mounted) return false;
+    ref.invalidate(partiesProvider);
+    ref.invalidate(partyLedgerProvider(party.id));
+    ref.invalidate(billsProvider);
+    ref.invalidate(productCustomersProvider);
+    return true;
+  } catch (error) {
+    if (!context.mounted) return false;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text('Could not delete party: $error')));
+    return false;
+  }
+}
 
 class PartyFormSheet extends ConsumerStatefulWidget {
   const PartyFormSheet({required this.party, super.key});
@@ -83,10 +133,22 @@ class _PartyFormSheetState extends ConsumerState<PartyFormSheet> {
                 ),
               ),
               const SizedBox(height: 20),
-              Text(
-                'Edit Party',
-                style: Theme.of(context).textTheme.headlineSmall
-                    ?.copyWith(fontWeight: FontWeight.w700),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Edit Party',
+                      style: Theme.of(context).textTheme.headlineSmall
+                          ?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: _saving ? null : _deleteParty,
+                    tooltip: 'Delete ${widget.party.name}',
+                    icon: const Icon(Icons.delete_outline),
+                    color: Theme.of(context).colorScheme.error,
+                  ),
+                ],
               ),
               const SizedBox(height: 18),
               TextFormField(
@@ -242,13 +304,20 @@ class _PartyFormSheetState extends ConsumerState<PartyFormSheet> {
         udyamNo: _nullableText(_udyamController.text),
         openingBalance: double.parse(_openingBalanceController.text.trim()),
       );
-      if (mounted) Navigator.of(context).pop(true);
+      if (mounted) Navigator.of(context).pop(PartyFormResult.updated);
     } catch (error) {
       if (!mounted) return;
       setState(() => _saving = false);
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(SnackBar(content: Text('Could not save party: $error')));
+    }
+  }
+
+  Future<void> _deleteParty() async {
+    final deleted = await confirmAndDeleteParty(context, ref, widget.party);
+    if (deleted && mounted) {
+      Navigator.of(context).pop(PartyFormResult.deleted);
     }
   }
 

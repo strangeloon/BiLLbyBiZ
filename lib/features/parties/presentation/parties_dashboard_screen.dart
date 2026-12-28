@@ -165,6 +165,7 @@ class _PartiesDashboardScreenState
                                     ),
                                   ),
                                   onEdit: () => _showEditParty(party),
+                                  onDelete: () => _deleteParty(party),
                                 ),
                               ),
                             ),
@@ -199,16 +200,20 @@ class _PartiesDashboardScreenState
   }
 
   Future<void> _showEditParty(PartySummary party) async {
-    final updated = await showModalBottomSheet<bool>(
+    final result = await showModalBottomSheet<PartyFormResult>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
       builder: (context) => PartyFormSheet(party: party),
     );
-    if (updated == true && mounted) {
+    if (result != null && mounted) {
       ref.invalidate(partiesProvider);
       ref.invalidate(billsProvider);
     }
+  }
+
+  Future<void> _deleteParty(PartySummary party) async {
+    await confirmAndDeleteParty(context, ref, party);
   }
 }
 
@@ -297,11 +302,13 @@ class _PartyCard extends StatelessWidget {
     required this.party,
     required this.onTap,
     required this.onEdit,
+    required this.onDelete,
   });
 
   final PartySummary party;
   final VoidCallback onTap;
   final VoidCallback onEdit;
+  final VoidCallback onDelete;
 
   @override
   Widget build(BuildContext context) {
@@ -402,6 +409,12 @@ class _PartyCard extends StatelessWidget {
                 onPressed: onEdit,
                 tooltip: 'Edit ${party.name}',
                 icon: const Icon(Icons.edit_outlined),
+              ),
+              IconButton(
+                onPressed: onDelete,
+                tooltip: 'Delete ${party.name}',
+                icon: const Icon(Icons.delete_outline),
+                color: Theme.of(context).colorScheme.error,
               ),
             ],
           ),

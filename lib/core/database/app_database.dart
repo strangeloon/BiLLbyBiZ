@@ -111,6 +111,26 @@ class AppDatabase {
         'REAL NOT NULL DEFAULT 0',
       );
     }
+    if (oldVersion < 6) {
+      await _addColumnIfMissing(
+        database,
+        'parties',
+        'is_active',
+        'INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1))',
+      );
+      await _addColumnIfMissing(
+        database,
+        'bills',
+        'is_active',
+        'INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1))',
+      );
+      await _addColumnIfMissing(
+        database,
+        'customer_prices',
+        'is_deleted',
+        'INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1))',
+      );
+    }
   }
 
   static Future<void> _createSchema(Database database) async {
@@ -128,6 +148,7 @@ class AppDatabase {
         gstin TEXT,
         udyam_no TEXT,
         opening_balance REAL NOT NULL DEFAULT 0,
+        is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
         updated_at TEXT NOT NULL,
         sync_status TEXT NOT NULL DEFAULT 'pending'
       )
@@ -155,6 +176,7 @@ class AppDatabase {
         custom_price REAL NOT NULL CHECK (custom_price >= 0),
         updated_at TEXT NOT NULL,
         sync_status TEXT NOT NULL DEFAULT 'pending',
+        is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1)),
         UNIQUE (party_id, product_id),
         FOREIGN KEY (party_id) REFERENCES parties(id) ON DELETE CASCADE,
         FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
@@ -190,6 +212,7 @@ class AppDatabase {
         updated_at TEXT NOT NULL,
         sync_status TEXT NOT NULL DEFAULT 'pending',
         is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1)),
+        is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
         FOREIGN KEY (party_id) REFERENCES parties(id) ON DELETE RESTRICT
       )
     ''');

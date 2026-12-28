@@ -5,6 +5,59 @@ import 'package:credit_ledger_app/features/products/providers/product_providers.
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+Future<bool> _confirmAndDeleteProduct(
+  BuildContext context,
+  WidgetRef ref,
+  ProductRecord product,
+) async {
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: Text('Delete ${product.name}?'),
+      content: const Text(
+        'This permanently deletes the product and its customer-specific prices.',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(true),
+          child: const Text('Delete'),
+        ),
+      ],
+    ),
+  );
+  if (confirmed != true || !context.mounted) return false;
+
+  try {
+    final repository = await ref.read(ledgerRepositoryProvider.future);
+    final result = await repository.deleteProduct(product.id);
+    if (!context.mounted) return false;
+    if (!result.deleted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Cannot delete ${product.name}; active bill(s) '
+            '${result.activeBillNumbers.join(', ')} reference it.',
+          ),
+        ),
+      );
+      return false;
+    }
+    ref.invalidate(productsProvider);
+    ref.invalidate(productCustomerPricesProvider(product.id));
+    return true;
+  } catch (error) {
+    if (!context.mounted) return false;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text('Could not delete product: $error')));
+    return false;
+  }
+}
+
 class ProductsInventoryScreen extends ConsumerWidget {
   const ProductsInventoryScreen({super.key});
 
@@ -84,6 +137,11 @@ class ProductsInventoryScreen extends ConsumerWidget {
                                   product: product,
                                   onTap: () =>
                                       _showProductDetail(context, ref, product),
+                                  onDelete: () => _confirmAndDeleteProduct(
+                                    context,
+                                    ref,
+                                    product,
+                                  ),
                                 ),
                               ),
                             ),
@@ -135,10 +193,15 @@ class ProductsInventoryScreen extends ConsumerWidget {
 }
 
 class _ProductCard extends StatelessWidget {
-  const _ProductCard({required this.product, required this.onTap});
+  const _ProductCard({
+    required this.product,
+    required this.onTap,
+    required this.onDelete,
+  });
 
   final ProductRecord product;
   final VoidCallback onTap;
+  final VoidCallback onDelete;
 
   @override
   Widget build(BuildContext context) {
@@ -260,6 +323,12 @@ class _ProductCard extends StatelessWidget {
                     ),
                   ),
                   const Spacer(),
+                  IconButton(
+                    onPressed: onDelete,
+                    tooltip: 'Delete ${product.name}',
+                    icon: const Icon(Icons.delete_outline),
+                    color: Theme.of(context).colorScheme.error,
+                  ),
                   Icon(
                     Icons.chevron_right_rounded,
                     size: 20,
@@ -452,10 +521,23 @@ class _ProductFormSheetState extends ConsumerState<_ProductFormSheet> {
                 ),
               ),
               const SizedBox(height: 20),
-              Text(
-                editing ? 'Edit Product' : 'Add Product',
-                style: Theme.of(context).textTheme.headlineSmall
-                    ?.copyWith(fontWeight: FontWeight.w700),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      editing ? 'Edit Product' : 'Add Product',
+                      style: Theme.of(context).textTheme.headlineSmall
+                          ?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                  if (widget.product case final product?)
+                    IconButton(
+                      onPressed: _saving ? null : () => _deleteProduct(product),
+                      tooltip: 'Delete ${product.name}',
+                      icon: const Icon(Icons.delete_outline),
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                ],
               ),
               const SizedBox(height: 18),
               TextFormField(
@@ -639,6 +721,11 @@ class _ProductFormSheetState extends ConsumerState<_ProductFormSheet> {
       ).showSnackBar(SnackBar(content: Text('Could not save product: $error')));
     }
   }
+
+  Future<void> _deleteProduct(ProductRecord product) async {
+    final deleted = await _confirmAndDeleteProduct(context, ref, product);
+    if (deleted && mounted) Navigator.of(context).pop(true);
+  }
 }
 
 class _ProductDetailSheet extends ConsumerStatefulWidget {
@@ -710,6 +797,12 @@ class _ProductDetailSheetState extends ConsumerState<_ProductDetailSheet> {
                   tooltip: 'Edit product',
                   onPressed: _editProduct,
                   icon: const Icon(Icons.edit_outlined),
+                ),
+                IconButton(
+                  tooltip: 'Delete ${product.name}',
+                  onPressed: _deleteProduct,
+                  icon: const Icon(Icons.delete_outline),
+                  color: Theme.of(context).colorScheme.error,
                 ),
               ],
             ),
@@ -936,6 +1029,15 @@ class _ProductDetailSheetState extends ConsumerState<_ProductDetailSheet> {
     if (saved == true && mounted) {
       Navigator.of(context).pop(true);
     }
+  }
+
+  Future<void> _deleteProduct() async {
+    final deleted = await _confirmAndDeleteProduct(
+      context,
+      ref,
+      widget.product,
+    );
+    if (deleted && mounted) Navigator.of(context).pop(true);
   }
 }
 

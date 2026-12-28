@@ -1,21 +1,70 @@
+import 'dart:async';
+import 'dart:developer' as developer;
+
 import 'package:credit_ledger_app/core/constants/app_constants.dart';
+import 'package:credit_ledger_app/features/bills/providers/bill_providers.dart';
+import 'package:credit_ledger_app/features/parties/providers/party_providers.dart';
 import 'package:credit_ledger_app/core/sync/sync_settings_screen.dart';
 import 'package:credit_ledger_app/core/theme/app_theme.dart';
 import 'package:credit_ledger_app/features/bills/presentation/bills_screen.dart';
 import 'package:credit_ledger_app/features/ledger/presentation/expenses_screen.dart';
 import 'package:credit_ledger_app/features/parties/presentation/parties_dashboard_screen.dart';
 import 'package:credit_ledger_app/features/products/presentation/products_inventory_screen.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-class CreditLedgerApp extends StatefulWidget {
+class CreditLedgerApp extends ConsumerStatefulWidget {
   const CreditLedgerApp({super.key});
 
   @override
-  State<CreditLedgerApp> createState() => _CreditLedgerAppState();
+  ConsumerState<CreditLedgerApp> createState() => _CreditLedgerAppState();
 }
 
-class _CreditLedgerAppState extends State<CreditLedgerApp> {
+class _CreditLedgerAppState extends ConsumerState<CreditLedgerApp>
+    with WidgetsBindingObserver {
   int _selectedIndex = 0;
+  bool _autoPurgeRunning = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    unawaited(_purgeArchivesAutomatically());
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_purgeArchivesAutomatically());
+    }
+  }
+
+  Future<void> _purgeArchivesAutomatically() async {
+    if (_autoPurgeRunning) return;
+    _autoPurgeRunning = true;
+    try {
+      final repository = await ref.read(ledgerRepositoryProvider.future);
+      final purgedCount = await repository.purgeArchivedBills();
+      if (mounted && purgedCount > 0) {
+        ref.invalidate(billsProvider);
+      }
+    } catch (error, stackTrace) {
+      developer.log(
+        'Automatic archived-bill purge failed.',
+        name: 'credit_ledger_app.archive_retention',
+        error: error,
+        stackTrace: stackTrace,
+      );
+    } finally {
+      _autoPurgeRunning = false;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {

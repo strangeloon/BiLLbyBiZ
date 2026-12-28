@@ -20,6 +20,7 @@ final productCustomerPricesProvider =
       ref,
       productId,
     ) async {
+      ref.watch(partiesProvider);
       final repository = await ref.watch(ledgerRepositoryProvider.future);
       return repository.listCustomerPrices(productId);
     });

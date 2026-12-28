@@ -42,6 +42,7 @@ void main() {
         'gstin',
         'udyam_no',
         'opening_balance',
+        'is_active',
         'updated_at',
         'sync_status',
       ],
@@ -65,6 +66,7 @@ void main() {
         'custom_price',
         'updated_at',
         'sync_status',
+        'is_deleted',
       ],
       'bills': [
         'id',
@@ -95,6 +97,7 @@ void main() {
         'updated_at',
         'sync_status',
         'is_deleted',
+        'is_active',
       ],
       'bill_items': [
         'id',
@@ -137,6 +140,392 @@ void main() {
       ),
       hasLength(2),
     );
+  });
+
+  test('archive retention settings default off and persist locally', () async {
+    final defaults = await repository.archiveRetentionSettings();
+    expect(defaults.autoPurgeEnabled, isFalse);
+    expect(defaults.retentionUnit, 'never');
+    expect(defaults.retentionValue, 1);
+    expect(defaults.lastArchivePurgeAt, isNull);
+
+    await repository.saveArchiveRetentionSettings(
+      const ArchiveRetentionSettings(
+        autoPurgeEnabled: true,
+        retentionUnit: 'months',
+        retentionValue: 2,
+      ),
+    );
+    final saved = await repository.archiveRetentionSettings();
+    expect(saved.autoPurgeEnabled, isTrue);
+    expect(saved.retentionUnit, 'months');
+    expect(saved.retentionValue, 2);
+  });
+
+  test(
+    'purges only old archives and sync-tombstones without balance changes',
+    () async {
+      final partyId = await repository.createParty(
+        name: 'Customer',
+        type: PartyType.customer,
+      );
+      final productId = await repository.createProduct(
+        name: 'Widget',
+        unit: 'each',
+        defaultPrice: 10,
+        stockQuantity: 20,
+      );
+
+      Future<int> createBill(String billNumber, DateTime date) async {
+        return (await repository.saveBill(
+          BillDraft(
+            billNumber: billNumber,
+            type: BillType.order,
+            partyId: partyId,
+            billDate: date,
+            lines: [BillLine(productId: productId, quantity: 1, unitPrice: 10)],
+          ),
+        )).id;
+      }
+
+      final oldArchiveId = await createBill(
+        '001/26-27',
+        DateTime.utc(2024, 1, 1),
+      );
+      final recentArchiveId = await createBill(
+        '002/26-27',
+        DateTime.utc(2026, 2, 20),
+      );
+      final activeBillId = await createBill(
+        '003/26-27',
+        DateTime.utc(2024, 1, 1),
+      );
+      for (final id in [oldArchiveId, recentArchiveId]) {
+        await database.update(
+          'bills',
+          {'is_active': 0, 'updated_at': '2024-01-01T00:00:00.000Z'},
+          where: 'id = ?',
+          whereArgs: [id],
+        );
+      }
+      await database.update(
+        'bills',
+        {'updated_at': '2024-01-01T00:00:00.000Z'},
+        where: 'id = ?',
+        whereArgs: [activeBillId],
+      );
+      await database.update(
+        'bills',
+        {'updated_at': '2026-02-20T00:00:00.000Z'},
+        where: 'id = ?',
+        whereArgs: [recentArchiveId],
+      );
+      await repository.saveArchiveRetentionSettings(
+        const ArchiveRetentionSettings(
+          retentionUnit: 'days',
+          retentionValue: 30,
+        ),
+      );
+
+      final stockBefore =
+          (await repository.listProducts()).single.stockQuantity;
+      final ledgerBefore = await database.query('ledger_entries');
+      final now = DateTime.utc(2026, 3, 10, 12);
+      final automaticResult = await repository.purgeArchivedBills(now: now);
+      expect(automaticResult, 0, reason: 'automatic purge defaults off');
+
+      final deletedCount = await repository.purgeArchivedBills(
+        now: now,
+        manual: true,
+      );
+      expect(deletedCount, 1);
+
+      final purgedBill = (await database.query(
+        'bills',
+        where: 'id = ?',
+        whereArgs: [oldArchiveId],
+      )).single;
+      expect(purgedBill['is_deleted'], 1);
+      expect(purgedBill['sync_status'], 'pending');
+      expect(purgedBill['status'], 'unpaid');
+      expect(
+        (await database.query(
+          'bill_items',
+          where: 'bill_id = ?',
+          whereArgs: [oldArchiveId],
+        )).single['is_deleted'],
+        1,
+      );
+      expect(
+        (await database.query(
+          'bills',
+          where: 'id IN (?, ?)',
+          whereArgs: [recentArchiveId, activeBillId],
+        )).every((bill) => bill['is_deleted'] == 0),
+        isTrue,
+      );
+      expect(
+        (await repository.listProducts()).single.stockQuantity,
+        stockBefore,
+      );
+      expect(await database.query('ledger_entries'), ledgerBefore);
+      expect(await repository.listBills(), hasLength(2));
+      expect(
+        (await repository.archiveRetentionSettings()).lastArchivePurgeAt,
+        now,
+      );
+    },
+  );
+
+  test('automatic retention supports calendar months and years', () async {
+    final partyId = await repository.createParty(
+      name: 'Customer',
+      type: PartyType.customer,
+    );
+    final productId = await repository.createProduct(
+      name: 'Widget',
+      unit: 'each',
+      defaultPrice: 10,
+    );
+
+    Future<int> createArchivedBill(
+      String billNumber,
+      String archiveDate,
+    ) async {
+      final saved = await repository.saveBill(
+        BillDraft(
+          billNumber: billNumber,
+          type: BillType.order,
+          partyId: partyId,
+          billDate: DateTime.utc(2024, 1, 1),
+          lines: [BillLine(productId: productId, quantity: 1, unitPrice: 10)],
+        ),
+      );
+      await database.update(
+        'bills',
+        {'is_active': 0, 'updated_at': archiveDate},
+        where: 'id = ?',
+        whereArgs: [saved.id],
+      );
+      return saved.id;
+    }
+
+    final dailyBillId = await createArchivedBill(
+      '001/26-27',
+      '2026-03-10T00:00:00.000Z',
+    );
+    final monthlyBillId = await createArchivedBill(
+      '002/26-27',
+      '2026-03-10T00:00:00.000Z',
+    );
+    final yearlyBillId = await createArchivedBill(
+      '003/26-27',
+      '2026-03-10T00:00:00.000Z',
+    );
+
+    await database.update(
+      'bills',
+      {'updated_at': '2026-03-07T00:00:00.000Z'},
+      where: 'id = ?',
+      whereArgs: [dailyBillId],
+    );
+    await repository.saveArchiveRetentionSettings(
+      const ArchiveRetentionSettings(
+        autoPurgeEnabled: true,
+        retentionUnit: 'days',
+        retentionValue: 2,
+      ),
+    );
+    expect(
+      await repository.purgeArchivedBills(now: DateTime.utc(2026, 3, 10)),
+      1,
+    );
+
+    await database.update(
+      'bills',
+      {'updated_at': '2026-02-27T00:00:00.000Z'},
+      where: 'id = ?',
+      whereArgs: [monthlyBillId],
+    );
+    await repository.saveArchiveRetentionSettings(
+      const ArchiveRetentionSettings(
+        autoPurgeEnabled: true,
+        retentionUnit: 'months',
+        retentionValue: 1,
+      ),
+    );
+    expect(
+      await repository.purgeArchivedBills(now: DateTime.utc(2026, 3, 31)),
+      1,
+    );
+
+    await database.update(
+      'bills',
+      {'updated_at': '2025-02-27T00:00:00.000Z'},
+      where: 'id = ?',
+      whereArgs: [yearlyBillId],
+    );
+    await repository.saveArchiveRetentionSettings(
+      const ArchiveRetentionSettings(
+        autoPurgeEnabled: true,
+        retentionUnit: 'years',
+        retentionValue: 1,
+      ),
+    );
+    expect(
+      await repository.purgeArchivedBills(now: DateTime.utc(2026, 2, 28)),
+      1,
+    );
+
+    final purgedRows = await database.query(
+      'bills',
+      columns: ['id', 'is_deleted'],
+      where: 'id IN (?, ?, ?)',
+      whereArgs: [dailyBillId, monthlyBillId, yearlyBillId],
+    );
+    expect(purgedRows.every((row) => row['is_deleted'] == 1), isTrue);
+  });
+
+  test(
+    'manual all-archives purge bypasses cutoff but leaves active bills',
+    () async {
+      final partyId = await repository.createParty(
+        name: 'Customer',
+        type: PartyType.customer,
+      );
+      final productId = await repository.createProduct(
+        name: 'Widget',
+        unit: 'each',
+        defaultPrice: 10,
+      );
+
+      Future<int> createBill(String billNumber, DateTime date) async {
+        return (await repository.saveBill(
+          BillDraft(
+            billNumber: billNumber,
+            type: BillType.order,
+            partyId: partyId,
+            billDate: date,
+            lines: [BillLine(productId: productId, quantity: 1, unitPrice: 10)],
+          ),
+        )).id;
+      }
+
+      final inactiveBillId = await createBill(
+        '001/26-27',
+        DateTime.utc(2026, 12, 27),
+      );
+      final archivedStatusBillId = await createBill(
+        '002/26-27',
+        DateTime.utc(2026, 12, 27),
+      );
+      final activeBillId = await createBill(
+        '003/26-27',
+        DateTime.utc(2026, 12, 27),
+      );
+      final draftBillId = await createBill(
+        '004/26-27',
+        DateTime.utc(2026, 12, 27),
+      );
+      await database.update(
+        'bills',
+        {'is_active': 0, 'updated_at': '2026-12-27T00:00:00.000Z'},
+        where: 'id = ?',
+        whereArgs: [inactiveBillId],
+      );
+      await database.update(
+        'bills',
+        {'status': 'archived', 'updated_at': '2026-12-27T00:00:00.000Z'},
+        where: 'id = ?',
+        whereArgs: [archivedStatusBillId],
+      );
+      await database.update(
+        'bills',
+        {'updated_at': '2026-12-27T00:00:00.000Z'},
+        where: 'id = ?',
+        whereArgs: [activeBillId],
+      );
+      await database.update(
+        'bills',
+        {
+          'is_active': 0,
+          'status': 'draft',
+          'updated_at': '2026-12-27T00:00:00.000Z',
+        },
+        where: 'id = ?',
+        whereArgs: [draftBillId],
+      );
+      await repository.saveArchiveRetentionSettings(
+        const ArchiveRetentionSettings(
+          retentionUnit: 'months',
+          retentionValue: 1,
+        ),
+      );
+
+      final now = DateTime.utc(2026, 12, 28);
+      expect(
+        await repository.purgeArchivedBills(now: now, manual: true),
+        0,
+        reason: 'the configured cutoff keeps recent archives',
+      );
+      final deletedCount = await repository.purgeArchivedBills(
+        now: now,
+        manual: true,
+        allArchived: true,
+      );
+      expect(deletedCount, 2);
+
+      final remainingRows = await database.query(
+        'bills',
+        columns: ['id', 'is_deleted'],
+        where: 'id IN (?, ?)',
+        whereArgs: [activeBillId, draftBillId],
+      );
+      expect(remainingRows.every((row) => row['is_deleted'] == 0), isTrue);
+      expect(await repository.listBills(), hasLength(2));
+    },
+  );
+
+  test('upgrades legacy parties and bills with archive flags', () async {
+    final legacyDatabase = await databaseFactoryFfi.openDatabase(
+      inMemoryDatabasePath,
+      options: OpenDatabaseOptions(
+        version: 5,
+        onCreate: (database, version) async {
+          await database.execute(
+            'CREATE TABLE parties (id INTEGER PRIMARY KEY, name TEXT)',
+          );
+          await database.execute(
+            'CREATE TABLE bills ('
+            'id INTEGER PRIMARY KEY, party_id INTEGER, bill_date TEXT)',
+          );
+          await database.execute(
+            'CREATE TABLE customer_prices ('
+            'id INTEGER PRIMARY KEY, party_id INTEGER, product_id INTEGER)',
+          );
+        },
+      ),
+    );
+    try {
+      await AppDatabase.onUpgrade(legacyDatabase, 5, 6);
+      for (final table in const ['parties', 'bills', 'customer_prices']) {
+        final columns = await legacyDatabase.rawQuery(
+          'PRAGMA table_info($table)',
+        );
+        final archiveColumn = table == 'customer_prices'
+            ? 'is_deleted'
+            : 'is_active';
+        final activeColumn = columns.singleWhere(
+          (column) => column['name'] == archiveColumn,
+        );
+        expect(
+          activeColumn['dflt_value'],
+          table == 'customer_prices' ? '0' : '1',
+        );
+      }
+    } finally {
+      await legacyDatabase.close();
+    }
   });
 
   test('product edits and customer price overrides persist', () async {
@@ -390,6 +779,247 @@ void main() {
       );
     },
   );
+
+  test('archives party and related history atomically', () async {
+    final partyId = await repository.createParty(
+      name: 'Customer',
+      type: PartyType.customer,
+      openingBalance: 100,
+      gstin: 'GSTIN-HISTORY',
+    );
+    final productId = await repository.createProduct(
+      name: 'Widget',
+      unit: 'each',
+      defaultPrice: 10,
+    );
+    await repository.setCustomerPrice(
+      partyId: partyId,
+      productId: productId,
+      customPrice: 8,
+    );
+    await repository.saveBill(
+      BillDraft(
+        billNumber: '001/26-27',
+        type: BillType.order,
+        partyId: partyId,
+        billDate: DateTime.utc(2026, 9, 4),
+        lines: [
+          BillLine(
+            productId: productId,
+            quantity: 1,
+            unitPrice: 10,
+            hsnCode: '12345678',
+            gstRate: 18,
+          ),
+        ],
+      ),
+    );
+
+    final balanceBeforeArchive = await repository.partyBalance(partyId);
+    expect(balanceBeforeArchive.receivableBalance, 112);
+    expect(balanceBeforeArchive.payableBalance, 0);
+    expect(await repository.deleteParty(partyId), isTrue);
+    expect(await repository.listParties(), isEmpty);
+    expect(await repository.listCustomers(), isEmpty);
+    final balanceAfterArchive = await repository.partyBalance(partyId);
+    expect(balanceAfterArchive.receivableBalance, 0);
+    expect(balanceAfterArchive.payableBalance, 0);
+    expect(
+      (await database.query(
+        'parties',
+        columns: ['is_active', 'opening_balance', 'sync_status'],
+        where: 'id = ?',
+        whereArgs: [partyId],
+      )).single,
+      {'is_active': 0, 'opening_balance': 0.0, 'sync_status': 'pending'},
+    );
+    expect(
+      (await database.query(
+        'bills',
+        columns: ['is_active', 'status', 'sync_status'],
+      )).single,
+      {'is_active': 0, 'status': 'unpaid', 'sync_status': 'pending'},
+    );
+    expect(
+      (await database.query(
+        'ledger_entries',
+        columns: ['is_deleted', 'sync_status'],
+      )).single,
+      {'is_deleted': 1, 'sync_status': 'pending'},
+    );
+    expect(
+      (await database.query(
+        'customer_prices',
+        columns: ['is_deleted', 'sync_status'],
+      )).single,
+      {'is_deleted': 1, 'sync_status': 'pending'},
+    );
+    expect(await repository.listCustomerPrices(productId), isEmpty);
+    expect(await repository.billNumberInUse('001/26-27'), isTrue);
+
+    final archivedBill = (await repository.listBills()).single;
+    expect(archivedBill.isActive, isFalse);
+    expect(archivedBill.partyGstin, 'GSTIN-HISTORY');
+    expect(archivedBill.lines.single.hsnCode, '12345678');
+  });
+
+  test(
+    'party archive is idempotent and keeps deleted ledger history',
+    () async {
+      final partyId = await repository.createParty(
+        name: 'Customer',
+        type: PartyType.customer,
+      );
+      await database.insert('ledger_entries', {
+        'party_id': partyId,
+        'entry_type': 'payment_in',
+        'amount': 10,
+        'created_at': DateTime.utc(2026).toIso8601String(),
+        'is_deleted': 1,
+      });
+
+      expect(await repository.deleteParty(partyId), isTrue);
+      expect(await repository.deleteParty(partyId), isTrue);
+      expect(await repository.listParties(), isEmpty);
+      expect(await database.query('ledger_entries'), hasLength(1));
+    },
+  );
+
+  test(
+    'deletes an unreferenced product and its customer prices atomically',
+    () async {
+      final partyId = await repository.createParty(
+        name: 'Customer',
+        type: PartyType.customer,
+      );
+      final productId = await repository.createProduct(
+        name: 'Widget',
+        unit: 'each',
+        defaultPrice: 10,
+      );
+      await repository.setCustomerPrice(
+        partyId: partyId,
+        productId: productId,
+        customPrice: 8,
+      );
+
+      expect((await repository.deleteProduct(productId)).deleted, isTrue);
+      expect(await repository.listProducts(), isEmpty);
+      expect(await repository.listCustomerPrices(productId), isEmpty);
+    },
+  );
+
+  test('blocks product deletion for active bill item references', () async {
+    final partyId = await repository.createParty(
+      name: 'Customer',
+      type: PartyType.customer,
+    );
+    final productId = await repository.createProduct(
+      name: 'Widget',
+      unit: 'each',
+      defaultPrice: 10,
+    );
+    await repository.setCustomerPrice(
+      partyId: partyId,
+      productId: productId,
+      customPrice: 8,
+    );
+    await repository.saveBill(
+      BillDraft(
+        billNumber: '001/26-27',
+        type: BillType.order,
+        partyId: partyId,
+        billDate: DateTime.utc(2026, 9, 4),
+        lines: [BillLine(productId: productId, quantity: 1, unitPrice: 10)],
+      ),
+    );
+
+    final result = await repository.deleteProduct(productId);
+    expect(result.deleted, isFalse);
+    expect(result.activeBillNumbers, ['001/26-27']);
+    expect(await repository.listProducts(), hasLength(1));
+    expect(await database.query('bill_items'), hasLength(1));
+    expect(await repository.listCustomerPrices(productId), hasLength(1));
+  });
+
+  test('deletes a product when only inactive bills reference it', () async {
+    final partyId = await repository.createParty(
+      name: 'Customer',
+      type: PartyType.customer,
+    );
+    final productId = await repository.createProduct(
+      name: 'Widget',
+      unit: 'each',
+      defaultPrice: 10,
+    );
+    await repository.setCustomerPrice(
+      partyId: partyId,
+      productId: productId,
+      customPrice: 8,
+    );
+
+    final inactiveBillId = (await repository.saveBill(
+      BillDraft(
+        billNumber: '001/26-27',
+        type: BillType.order,
+        partyId: partyId,
+        billDate: DateTime.utc(2026, 9, 4),
+        lines: [BillLine(productId: productId, quantity: 1, unitPrice: 10)],
+      ),
+    )).id;
+    final deletedBillId = (await repository.saveBill(
+      BillDraft(
+        billNumber: '002/26-27',
+        type: BillType.order,
+        partyId: partyId,
+        billDate: DateTime.utc(2026, 9, 5),
+        lines: [BillLine(productId: productId, quantity: 1, unitPrice: 10)],
+      ),
+    )).id;
+    final inactiveStatusBillId = (await repository.saveBill(
+      BillDraft(
+        billNumber: '003/26-27',
+        type: BillType.order,
+        partyId: partyId,
+        billDate: DateTime.utc(2026, 9, 6),
+        lines: [BillLine(productId: productId, quantity: 1, unitPrice: 10)],
+      ),
+    )).id;
+    await database.update(
+      'bills',
+      {'is_active': 0},
+      where: 'id = ?',
+      whereArgs: [inactiveBillId],
+    );
+    await database.update(
+      'bills',
+      {'is_deleted': 1},
+      where: 'id = ?',
+      whereArgs: [deletedBillId],
+    );
+    await database.update(
+      'bills',
+      {'status': 'inactive'},
+      where: 'id = ?',
+      whereArgs: [inactiveStatusBillId],
+    );
+
+    final result = await repository.deleteProduct(productId);
+
+    expect(result.deleted, isTrue);
+    expect(result.activeBillNumbers, isEmpty);
+    expect(await repository.listProducts(), isEmpty);
+    expect(
+      await database.query(
+        'bill_items',
+        where: 'product_id = ?',
+        whereArgs: [productId],
+      ),
+      isEmpty,
+    );
+    expect(await database.query('bills'), hasLength(3));
+    expect(await database.query('customer_prices'), isEmpty);
+  });
 
   test('manual ledger entries edit and delete transactionally', () async {
     final partyId = await repository.createParty(

@@ -220,10 +220,13 @@ class SyncService {
         'owner_id': ownerId,
         'origin_device_id': identity.originDeviceId,
         'id': identity.remoteId,
-        if (table == 'bills' ||
+        if (table == 'customer_prices' ||
+            table == 'bills' ||
             table == 'bill_items' ||
             table == 'ledger_entries')
           'is_deleted': row['is_deleted'] == 1,
+        if (table == 'parties' || table == 'bills')
+          'is_active': row['is_active'] == 1,
         if (table == 'bills') 'pdf_path': null,
       });
     if (table == 'products') {
@@ -658,6 +661,9 @@ class SyncService {
     }
     if (values.containsKey('is_deleted')) {
       values['is_deleted'] = values['is_deleted'] == true ? 1 : 0;
+    }
+    if (values.containsKey('is_active')) {
+      values['is_active'] = values['is_active'] == true ? 1 : 0;
     }
     if (table == 'bills') {
       values['bill_date'] = _normalizeTimestamp(values['bill_date']);

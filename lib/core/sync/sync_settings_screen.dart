@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:credit_ledger_app/core/sync/supabase_config.dart';
 import 'package:credit_ledger_app/core/sync/sync_providers.dart';
 import 'package:credit_ledger_app/core/database/ledger_repository.dart';
+import 'package:credit_ledger_app/features/bills/providers/bill_providers.dart';
 import 'package:credit_ledger_app/features/ledger/providers/expense_providers.dart';
 import 'package:credit_ledger_app/features/settings/providers/business_settings_provider.dart';
 import 'package:credit_ledger_app/features/parties/providers/party_providers.dart';
@@ -10,6 +11,8 @@ import 'package:credit_ledger_app/features/products/providers/product_providers.
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+
+enum _ManualArchivePurgeScope { olderThanRetention, allArchived }
 
 class SyncSettingsScreen extends ConsumerStatefulWidget {
   const SyncSettingsScreen({super.key});
@@ -74,6 +77,8 @@ class _SyncSettingsScreenState extends ConsumerState<SyncSettingsScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const _BusinessSettingsCard(),
+                  const SizedBox(height: 20),
+                  const _ArchiveRetentionCard(),
                   const SizedBox(height: 20),
                   Text(
                     'Cloud Sync',
@@ -327,6 +332,389 @@ class _SyncSettingsScreenState extends ConsumerState<SyncSettingsScreen> {
   }
 }
 
+class _ArchiveRetentionCard extends ConsumerWidget {
+  const _ArchiveRetentionCard();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final settings = ref.watch(archiveRetentionSettingsProvider);
+    return settings.when(
+      loading: () => const Card(
+        child: Padding(
+          padding: EdgeInsets.all(18),
+          child: Center(child: CircularProgressIndicator()),
+        ),
+      ),
+      error: (error, stackTrace) => Card(
+        child: Padding(
+          padding: const EdgeInsets.all(18),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Could not load archive retention settings: $error'),
+              TextButton(
+                onPressed: () =>
+                    ref.invalidate(archiveRetentionSettingsProvider),
+                child: const Text('Retry'),
+              ),
+            ],
+          ),
+        ),
+      ),
+      data: (value) => _ArchiveRetentionForm(settings: value),
+    );
+  }
+}
+
+class _ArchiveRetentionForm extends ConsumerStatefulWidget {
+  const _ArchiveRetentionForm({required this.settings});
+
+  final ArchiveRetentionSettings settings;
+
+  @override
+  ConsumerState<_ArchiveRetentionForm> createState() =>
+      _ArchiveRetentionFormState();
+}
+
+class _ArchiveRetentionFormState extends ConsumerState<_ArchiveRetentionForm> {
+  late bool _autoPurgeEnabled = widget.settings.autoPurgeEnabled;
+  late String _retentionUnit = widget.settings.retentionUnit;
+  late int _retentionValue = widget.settings.retentionValue;
+  late final _valueController = TextEditingController(text: '$_retentionValue');
+  bool _saving = false;
+  bool _purging = false;
+  String? _message;
+  bool? _messageIsError;
+
+  @override
+  void dispose() {
+    _valueController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final lastPurge = widget.settings.lastArchivePurgeAt;
+    return Card(
+      elevation: 0,
+      child: Padding(
+        padding: const EdgeInsets.all(18),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Archived Bills Retention',
+              style: Theme.of(context).textTheme.titleMedium
+                  ?.copyWith(fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Only inactive or archived bills older than the retention '
+              'cutoff are purged. Active bills and Khata balances are '
+              'left unchanged.',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Automatic archive purge'),
+              subtitle: const Text('Run when the app opens or resumes.'),
+              value: _autoPurgeEnabled,
+              onChanged: _saving || _purging
+                  ? null
+                  : (enabled) => setState(() {
+                      _autoPurgeEnabled = enabled;
+                      if (enabled && _retentionUnit == 'never') {
+                        _retentionUnit = 'months';
+                        _retentionValue = 1;
+                        _valueController.text = '1';
+                      }
+                    }),
+            ),
+            DropdownButtonFormField<String>(
+              initialValue: _selectedPreset,
+              decoration: const InputDecoration(labelText: 'Retention period'),
+              items: const [
+                DropdownMenuItem(value: 'off', child: Text('Off')),
+                DropdownMenuItem(value: 'daily', child: Text('Daily')),
+                DropdownMenuItem(value: 'monthly', child: Text('Monthly')),
+                DropdownMenuItem(value: 'yearly', child: Text('Yearly')),
+                DropdownMenuItem(value: 'custom', child: Text('Custom')),
+              ],
+              onChanged: _saving || _purging ? null : _selectPreset,
+            ),
+            if (_selectedPreset == 'custom') ...[
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextFormField(
+                      controller: _valueController,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        labelText: 'Custom value',
+                      ),
+                      onChanged: (value) {
+                        final parsed = int.tryParse(value);
+                        if (parsed != null && parsed > 0) {
+                          setState(() => _retentionValue = parsed);
+                        }
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: DropdownButtonFormField<String>(
+                      initialValue: _retentionUnit == 'days'
+                          ? 'days'
+                          : 'months',
+                      decoration: const InputDecoration(labelText: 'Unit'),
+                      items: const [
+                        DropdownMenuItem(value: 'days', child: Text('Days')),
+                        DropdownMenuItem(
+                          value: 'months',
+                          child: Text('Months'),
+                        ),
+                      ],
+                      onChanged: _saving || _purging
+                          ? null
+                          : (unit) {
+                              if (unit != null) {
+                                setState(() => _retentionUnit = unit);
+                              }
+                            },
+                    ),
+                  ),
+                ],
+              ),
+            ],
+            const SizedBox(height: 8),
+            Text(
+              lastPurge == null
+                  ? 'Last purge: Never'
+                  : 'Last purge: ${lastPurge.toLocal().toString().substring(0, 16)}',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            if (_message != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                _message!,
+                style: TextStyle(
+                  color: _messageIsError == true
+                      ? Theme.of(context).colorScheme.error
+                      : Theme.of(context).colorScheme.primary,
+                ),
+              ),
+            ],
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: _saving || _purging ? null : _deleteArchivesNow,
+                    child: Text(_purging ? 'Deleting…' : 'Delete archives now'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: FilledButton(
+                    onPressed: _saving || _purging ? null : _save,
+                    child: Text(_saving ? 'Saving…' : 'Save retention'),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  String get _selectedPreset {
+    if (_retentionUnit == 'never') return 'off';
+    if (_retentionUnit == 'days' && _retentionValue == 1) return 'daily';
+    if (_retentionUnit == 'months' && _retentionValue == 1) return 'monthly';
+    if (_retentionUnit == 'years' && _retentionValue == 1) return 'yearly';
+    return 'custom';
+  }
+
+  void _selectPreset(String? preset) {
+    if (preset == null) return;
+    setState(() {
+      switch (preset) {
+        case 'off':
+          _autoPurgeEnabled = false;
+          _retentionUnit = 'never';
+          _retentionValue = 1;
+          break;
+        case 'daily':
+          _autoPurgeEnabled = true;
+          _retentionUnit = 'days';
+          _retentionValue = 1;
+          break;
+        case 'monthly':
+          _autoPurgeEnabled = true;
+          _retentionUnit = 'months';
+          _retentionValue = 1;
+          break;
+        case 'yearly':
+          _autoPurgeEnabled = true;
+          _retentionUnit = 'years';
+          _retentionValue = 1;
+          break;
+        case 'custom':
+          _autoPurgeEnabled = true;
+          if (_retentionUnit != 'days' && _retentionUnit != 'months') {
+            _retentionUnit = 'months';
+            _retentionValue = 1;
+          }
+          break;
+      }
+      _valueController.text = '$_retentionValue';
+      _message = null;
+    });
+  }
+
+  ArchiveRetentionSettings _currentSettings() {
+    final value = int.tryParse(_valueController.text);
+    if (value == null || value < 1) {
+      throw const FormatException(
+        'Custom retention must be a positive integer.',
+      );
+    }
+    return ArchiveRetentionSettings(
+      autoPurgeEnabled: _autoPurgeEnabled,
+      retentionUnit: _retentionUnit,
+      retentionValue: value,
+      lastArchivePurgeAt: widget.settings.lastArchivePurgeAt,
+    );
+  }
+
+  Future<void> _save() async {
+    setState(() {
+      _saving = true;
+      _message = null;
+      _messageIsError = null;
+    });
+    try {
+      final repository = await ref.read(ledgerRepositoryProvider.future);
+      await repository.saveArchiveRetentionSettings(_currentSettings());
+      ref.invalidate(archiveRetentionSettingsProvider);
+      if (mounted) {
+        setState(() {
+          _saving = false;
+          _message = 'Archive retention settings saved.';
+        });
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _saving = false;
+          _message = 'Could not save archive retention settings: $error';
+          _messageIsError = true;
+        });
+      }
+    }
+  }
+
+  Future<void> _deleteArchivesNow() async {
+    ArchiveRetentionSettings settings;
+    try {
+      settings = _currentSettings();
+    } catch (error) {
+      setState(() {
+        _message = 'Could not purge archives: $error';
+        _messageIsError = true;
+      });
+      return;
+    }
+    final retentionDescription = settings.retentionUnit == 'never'
+        ? 'all archived bills dated before today'
+        : 'archived bills older than ${settings.retentionValue} '
+              '${settings.retentionUnit}';
+    final scope = await showDialog<_ManualArchivePurgeScope>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete archived bills?'),
+        content: Text(
+          'Choose whether to purge $retentionDescription or all archived '
+          'bills regardless of age. Active bills, stock, and Khata balances '
+          'will not be changed. This cannot be undone.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(
+              context,
+              _ManualArchivePurgeScope.olderThanRetention,
+            ),
+            child: const Text('Retention cutoff'),
+          ),
+          FilledButton(
+            onPressed: () =>
+                Navigator.pop(context, _ManualArchivePurgeScope.allArchived),
+            child: const Text('All archived'),
+          ),
+        ],
+      ),
+    );
+    if (scope == null || !mounted) return;
+
+    setState(() {
+      _purging = true;
+      _message = null;
+      _messageIsError = null;
+    });
+    try {
+      final repository = await ref.read(ledgerRepositoryProvider.future);
+      await repository.saveArchiveRetentionSettings(settings);
+      final deletedCount = await repository.purgeArchivedBills(
+        manual: true,
+        allArchived: scope == _ManualArchivePurgeScope.allArchived,
+      );
+      if (!mounted) return;
+      ref.invalidate(archiveRetentionSettingsProvider);
+      try {
+        final refreshedBills = await ref.refresh(billsProvider.future);
+        final remainingArchivedCount = refreshedBills
+            .where((bill) => !bill.isActive)
+            .length;
+        if (mounted) {
+          setState(() {
+            _purging = false;
+            _message = deletedCount == 0
+                ? 'No archived bills matched the selected purge scope. '
+                      '$remainingArchivedCount remain.'
+                : 'Deleted $deletedCount archived bill(s); '
+                      '$remainingArchivedCount remain.';
+          });
+        }
+      } catch (error) {
+        if (mounted) {
+          setState(() {
+            _purging = false;
+            _message =
+                'Purged $deletedCount archived bill(s), but could not '
+                'refresh the Bills list: $error';
+            _messageIsError = true;
+          });
+        }
+        return;
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _purging = false;
+          _message = 'Could not purge archived bills: $error';
+          _messageIsError = true;
+        });
+      }
+    }
+  }
+}
+
 class _BusinessSettingsCard extends ConsumerWidget {
   const _BusinessSettingsCard();
 
@@ -370,8 +758,7 @@ class _BusinessSettingsForm extends ConsumerStatefulWidget {
       _BusinessSettingsFormState();
 }
 
-class _BusinessSettingsFormState
-    extends ConsumerState<_BusinessSettingsForm> {
+class _BusinessSettingsFormState extends ConsumerState<_BusinessSettingsForm> {
   late final _formKey = GlobalKey<FormState>();
   late final _nameController = TextEditingController(
     text: widget.settings.name,

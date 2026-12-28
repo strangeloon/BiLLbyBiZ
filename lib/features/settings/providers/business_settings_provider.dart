@@ -6,3 +6,9 @@ final businessSettingsProvider = FutureProvider<BusinessSettings>((ref) async {
   final repository = await ref.watch(ledgerRepositoryProvider.future);
   return repository.businessSettings();
 });
+
+final archiveRetentionSettingsProvider =
+    FutureProvider<ArchiveRetentionSettings>((ref) async {
+      final repository = await ref.watch(ledgerRepositoryProvider.future);
+      return repository.archiveRetentionSettings();
+    });

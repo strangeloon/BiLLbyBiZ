@@ -5,6 +5,7 @@ import 'package:credit_ledger_app/features/bills/providers/bill_providers.dart';
 import 'package:credit_ledger_app/features/bills/data/invoice_numbering.dart';
 import 'package:credit_ledger_app/features/parties/providers/party_providers.dart';
 import 'package:credit_ledger_app/features/products/providers/product_providers.dart';
+import 'package:credit_ledger_app/features/settings/providers/business_settings_provider.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/date_symbol_data_local.dart';
@@ -53,11 +54,22 @@ void main() {
     expect(find.text('9876543210'), findsOneWidget);
     expect(find.text('Bright Supplier'), findsOneWidget);
     expect(find.byTooltip('Edit Asha Customer'), findsOneWidget);
+    expect(find.byTooltip('Delete Asha Customer'), findsOneWidget);
 
     await tester.tap(find.text('Owes Me'));
     await tester.pump();
     expect(find.text('Asha Customer'), findsOneWidget);
     expect(find.text('Bright Supplier'), findsNothing);
+    await tester.tap(find.byTooltip('Delete Asha Customer'));
+    await tester.pump();
+    expect(
+      find.textContaining(
+        'Related bills will move to Archived, custom rates will be removed',
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Cancel'));
+    await tester.pump();
   });
 
   testWidgets('party detail shows chronological payments and running balance', (
@@ -112,6 +124,7 @@ void main() {
     expect(find.text('Payment In'), findsOneWidget);
     expect(find.text('Payment Out'), findsOneWidget);
     expect(find.byTooltip('Edit party'), findsOneWidget);
+    expect(find.byTooltip('Delete Asha Customer'), findsOneWidget);
     expect(find.byTooltip('Ledger entry actions'), findsOneWidget);
     await tester.tap(find.byTooltip('Ledger entry actions'));
     await tester.pump();
@@ -192,12 +205,14 @@ void main() {
     expect(find.text('SKU: W-1'), findsOneWidget);
     expect(find.text('each'), findsOneWidget);
     expect(find.text('Default Price'), findsOneWidget);
+    expect(find.byTooltip('Delete Widget'), findsOneWidget);
 
     await tester.tap(find.text('Widget'));
     await pumpFrames(tester);
     expect(find.text('Customer-Specific Prices'), findsOneWidget);
     expect(find.text('Asha Customer'), findsWidgets);
     expect(find.text('Custom price'), findsNWidgets(2));
+    expect(find.byTooltip('Delete Widget'), findsNWidgets(2));
   });
 
   testWidgets('add product form contains inventory fields', (tester) async {
@@ -355,12 +370,42 @@ void main() {
         pdfPath: null,
         lines: bill.lines,
       );
+      final archivedBill = BillRecord(
+        id: 10,
+        billNumber: 'ARCHIVE-TEST-010',
+        type: BillType.order,
+        partyId: 1,
+        partyName: 'Asha Customer',
+        partyPhone: null,
+        billDate: DateTime.utc(2026, 1, 4),
+        totalAmount: 100,
+        paidAmount: 0,
+        status: 'unpaid',
+        pdfPath: null,
+        lines: bill.lines,
+        isActive: false,
+      );
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
-            billsProvider.overrideWithValue(AsyncData([bill, purchaseBill])),
+            billsProvider.overrideWithValue(
+              AsyncData([bill, purchaseBill, archivedBill]),
+            ),
             partiesProvider.overrideWithValue(
               const AsyncData<List<PartySummary>>([]),
+            ),
+            productsProvider.overrideWithValue(
+              const AsyncData<List<ProductRecord>>([
+                ProductRecord(
+                  id: 4,
+                  name: 'Widget',
+                  sku: 'W-1',
+                  unit: 'kg',
+                  stockQuantity: 8,
+                  reorderLevel: 0,
+                  defaultPrice: 50,
+                ),
+              ]),
             ),
           ],
           child: const CreditLedgerApp(),
@@ -373,6 +418,7 @@ void main() {
 
       expect(find.text('ORD-TEST-008'), findsOneWidget);
       expect(find.text('PUR-TEST-009'), findsOneWidget);
+      expect(find.text('ARCHIVE-TEST-010'), findsNothing);
       await tester.enterText(
         find
             .byWidgetPredicate(
@@ -399,6 +445,25 @@ void main() {
       expect(find.text('Record Partial Payment'), findsOneWidget);
       expect(find.text('Edit Bill'), findsOneWidget);
       expect(find.text('Delete Bill'), findsOneWidget);
+
+      await tester.tap(find.text('Edit Bill'));
+      await pumpFrames(tester);
+      expect(find.byTooltip('Close edit bill'), findsOneWidget);
+      expect(find.text('Quantity'), findsOneWidget);
+      expect(find.text('Unit price'), findsOneWidget);
+      expect(find.text('HSN/SAC'), findsOneWidget);
+      expect(find.text('GST %'), findsOneWidget);
+      expect(find.text('Disc %'), findsOneWidget);
+      expect(find.text('New total'), findsOneWidget);
+      expect(find.text('Already paid'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Close edit bill'));
+      await pumpFrames(tester);
+      await tester.ensureVisible(find.text('Archived'));
+      await tester.pump();
+      await tester.tap(find.text('Archived'));
+      await pumpFrames(tester);
+      expect(find.text('ARCHIVE-TEST-010'), findsOneWidget);
     },
   );
 
@@ -438,6 +503,12 @@ void main() {
           partiesProvider.overrideWithValue(
             const AsyncData<List<PartySummary>>([]),
           ),
+          businessSettingsProvider.overrideWithValue(
+            const AsyncData(BusinessSettings()),
+          ),
+          archiveRetentionSettingsProvider.overrideWithValue(
+            const AsyncData(ArchiveRetentionSettings()),
+          ),
         ],
         child: const CreditLedgerApp(),
       ),
@@ -446,6 +517,8 @@ void main() {
     await tester.tap(find.text('Settings').last);
     await pumpFrames(tester);
 
+    expect(find.text('Archived Bills Retention'), findsOneWidget);
+    expect(find.text('Delete archives now'), findsOneWidget);
     expect(find.text('Cloud Sync'), findsOneWidget);
     expect(
       find.textContaining('Cloud sync is not configured.'),
@@ -455,5 +528,13 @@ void main() {
       find.textContaining('Local data remains available offline.'),
       findsOneWidget,
     );
+    await tester.ensureVisible(find.text('Delete archives now'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete archives now'));
+    await pumpFrames(tester);
+    expect(find.text('Retention cutoff'), findsOneWidget);
+    expect(find.text('All archived'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await pumpFrames(tester);
   });
 }

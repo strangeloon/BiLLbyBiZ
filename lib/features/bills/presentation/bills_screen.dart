@@ -73,6 +73,12 @@ class _BillsListScreenState extends ConsumerState<BillsListScreen> {
       data: (items) {
         final search = _searchController.text.trim().toLowerCase();
         final filtered = items.where((bill) {
+          final matchesArchive = _filter == 'Archived'
+              ? !bill.isActive
+              : bill.isActive;
+          if (!matchesArchive) {
+            return false;
+          }
           final matchesSearch =
               search.isEmpty ||
               bill.billNumber.toLowerCase().contains(search) ||
@@ -124,6 +130,7 @@ class _BillsListScreenState extends ConsumerState<BillsListScreen> {
                     'Unpaid',
                     'Paid',
                     'Partial',
+                    'Archived',
                   ])
                     Padding(
                       padding: const EdgeInsets.only(right: 8),
@@ -396,8 +403,11 @@ class _BillsListScreenState extends ConsumerState<BillsListScreen> {
     if (!mounted) {
       return;
     }
-    final edited = await showDialog<_BillEditInput>(
+    final edited = await showModalBottomSheet<_BillEditInput>(
       context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
       builder: (context) => _EditBillDialog(
         bill: bill,
         products: products,
@@ -587,6 +597,13 @@ class _BillListTile extends StatelessWidget {
                         : Theme.of(context).colorScheme.tertiary,
                   ),
                   const SizedBox(width: 6),
+                  if (!bill.isActive) ...[
+                    _BillBadge(
+                      label: 'Archived',
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                    const SizedBox(width: 6),
+                  ],
                   _StatusChip(status: bill.status),
                 ],
               ),
@@ -675,37 +692,39 @@ class _BillDetailsSheet extends StatelessWidget {
               spacing: 8,
               runSpacing: 4,
               children: [
-                if (bill.status != 'paid')
+                if (bill.isActive && bill.status != 'paid')
                   TextButton.icon(
                     onPressed: () => Navigator.pop(context, 'paid'),
                     icon: const Icon(Icons.check_circle_outline),
                     label: const Text('Mark as Paid'),
                   ),
-                if (bill.paidAmount > 0)
+                if (bill.isActive && bill.paidAmount > 0)
                   TextButton.icon(
                     onPressed: () => Navigator.pop(context, 'unpaid'),
                     icon: const Icon(Icons.undo),
                     label: const Text('Mark as Unpaid'),
                   ),
-                if (bill.balanceDue > 0)
+                if (bill.isActive && bill.balanceDue > 0)
                   TextButton.icon(
                     onPressed: () => Navigator.pop(context, 'partial'),
                     icon: const Icon(Icons.payments_outlined),
                     label: const Text('Record Partial Payment'),
                   ),
-                TextButton.icon(
-                  onPressed: () => Navigator.pop(context, 'edit'),
-                  icon: const Icon(Icons.edit_outlined),
-                  label: const Text('Edit Bill'),
-                ),
-                TextButton.icon(
-                  style: TextButton.styleFrom(
-                    foregroundColor: Theme.of(context).colorScheme.error,
+                if (bill.isActive) ...[
+                  TextButton.icon(
+                    onPressed: () => Navigator.pop(context, 'edit'),
+                    icon: const Icon(Icons.edit_outlined),
+                    label: const Text('Edit Bill'),
                   ),
-                  onPressed: () => Navigator.pop(context, 'delete'),
-                  icon: const Icon(Icons.delete_outline),
-                  label: const Text('Delete Bill'),
-                ),
+                  TextButton.icon(
+                    style: TextButton.styleFrom(
+                      foregroundColor: Theme.of(context).colorScheme.error,
+                    ),
+                    onPressed: () => Navigator.pop(context, 'delete'),
+                    icon: const Icon(Icons.delete_outline),
+                    label: const Text('Delete Bill'),
+                  ),
+                ],
               ],
             ),
           ],
@@ -921,217 +940,343 @@ class _EditBillDialogState extends State<_EditBillDialog> {
               balance: 0,
             ),
           ];
-    return AlertDialog(
-      title: const Text('Edit bill'),
-      content: SizedBox(
-        width: 520,
-        child: SingleChildScrollView(
+    final colors = Theme.of(context).colorScheme;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        20,
+        12,
+        20,
+        MediaQuery.viewInsetsOf(context).bottom + 20,
+      ),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: 720,
+            maxHeight: MediaQuery.sizeOf(context).height * .9,
+          ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              TextField(
-                controller: _numberController,
-                decoration: const InputDecoration(labelText: 'Bill number'),
-                onChanged: (_) => setState(() {}),
-              ),
-              const SizedBox(height: 12),
-              DropdownButtonFormField<int>(
-                initialValue: _partyId,
-                decoration: const InputDecoration(labelText: 'Party'),
-                items: options
-                    .map(
-                      (party) => DropdownMenuItem(
-                        value: party.id,
-                        child: Text(party.name),
-                      ),
-                    )
-                    .toList(),
-                onChanged: (id) {
-                  if (id != null) {
-                    setState(() => _partyId = id);
-                  }
-                },
-              ),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton.icon(
-                  onPressed: _pickDate,
-                  icon: const Icon(Icons.calendar_today_outlined),
-                  label: Text(DateFormat.yMMMd().format(_date)),
-                ),
-              ),
-              const Divider(),
-              for (var index = 0; index < _lines.length; index++)
-                _buildLine(index),
-              if (widget.products.isEmpty)
-                const Text('No products are available for this bill.'),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton.icon(
-                  onPressed: widget.products.isEmpty
-                      ? null
-                      : () => setState(
-                          () => _lines.add(_EditableBillLine.empty()),
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Edit bill',
+                          style: Theme.of(context).textTheme.titleLarge
+                              ?.copyWith(fontWeight: FontWeight.w700),
                         ),
-                  icon: const Icon(Icons.add),
-                  label: const Text('Add item'),
-                ),
-              ),
-              const Divider(),
-              _MoneyLabel(label: 'New total', amount: _total),
-              const SizedBox(height: 6),
-              _MoneyLabel(
-                label: 'Already paid',
-                amount: widget.bill.paidAmount,
-              ),
-              if (_total < widget.bill.paidAmount)
-                Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: Text(
-                    'The new total cannot be less than the amount already paid.',
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
+                        const SizedBox(height: 2),
+                        Text(
+                          'Update invoice details and items',
+                          style: Theme.of(context).textTheme.bodySmall
+                              ?.copyWith(color: colors.onSurfaceVariant),
+                        ),
+                      ],
                     ),
                   ),
-                ),
-              if (_error != null)
-                Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: Text(
-                    _error!,
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
-                    ),
+                  IconButton(
+                    tooltip: 'Close edit bill',
+                    onPressed: () => Navigator.pop(context),
+                    icon: const Icon(Icons.close),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Divider(height: 1, color: colors.outlineVariant),
+              Flexible(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.only(top: 14, bottom: 8),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      TextField(
+                        controller: _numberController,
+                        decoration: const InputDecoration(
+                          labelText: 'Bill number',
+                        ),
+                        onChanged: (_) => setState(() {}),
+                      ),
+                      const SizedBox(height: 12),
+                      DropdownButtonFormField<int>(
+                        initialValue: _partyId,
+                        decoration: const InputDecoration(labelText: 'Party'),
+                        items: options
+                            .map(
+                              (party) => DropdownMenuItem(
+                                value: party.id,
+                                child: Text(party.name),
+                              ),
+                            )
+                            .toList(),
+                        onChanged: (id) {
+                          if (id != null) {
+                            setState(() => _partyId = id);
+                          }
+                        },
+                      ),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: TextButton.icon(
+                          onPressed: _pickDate,
+                          icon: const Icon(Icons.calendar_today_outlined),
+                          label: Text(DateFormat.yMMMd().format(_date)),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      for (var index = 0; index < _lines.length; index++)
+                        _buildLine(index),
+                      if (widget.products.isEmpty)
+                        const Text('No products are available for this bill.'),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: TextButton.icon(
+                          onPressed: widget.products.isEmpty
+                              ? null
+                              : () => setState(
+                                  () => _lines.add(_EditableBillLine.empty()),
+                                ),
+                          icon: const Icon(Icons.add),
+                          label: const Text('Add item'),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: colors.surfaceContainerLow,
+                          border: Border.all(color: colors.outlineVariant),
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Column(
+                          children: [
+                            _EditBillSummaryRow(
+                              label: 'New total',
+                              amount: _total,
+                            ),
+                            Divider(height: 20, color: colors.outlineVariant),
+                            _EditBillSummaryRow(
+                              label: 'Already paid',
+                              amount: widget.bill.paidAmount,
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (_total < widget.bill.paidAmount)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 8),
+                          child: Text(
+                            'The new total cannot be less than the amount already paid.',
+                            style: TextStyle(color: colors.error),
+                          ),
+                        ),
+                      if (_error != null)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 8),
+                          child: Text(
+                            _error!,
+                            style: TextStyle(color: colors.error),
+                          ),
+                        ),
+                    ],
                   ),
                 ),
+              ),
+              Divider(height: 1, color: colors.outlineVariant),
+              Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(context),
+                      child: const Text('Cancel'),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton(
+                      onPressed: _canSave ? _submit : null,
+                      child: const Text('Save changes'),
+                    ),
+                  ],
+                ),
+              ),
             ],
           ),
         ),
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Cancel'),
-        ),
-        FilledButton(
-          onPressed: _canSave ? _submit : null,
-          child: const Text('Save changes'),
-        ),
-      ],
     );
   }
 
   Widget _buildLine(int index) {
     final line = _lines[index];
+    final colors = Theme.of(context).colorScheme;
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: Column(
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: DropdownButtonFormField<int>(
-                  initialValue: line.productId,
-                  decoration: const InputDecoration(labelText: 'Product'),
-                  items: widget.products
-                      .map(
-                        (product) => DropdownMenuItem(
-                          value: product.id,
-                          child: Text(
-                            product.sku?.trim().isNotEmpty == true
-                                ? '${product.name} · ${product.sku}'
-                                : product.name,
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: colors.surface,
+              border: Border.all(color: colors.outlineVariant),
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Column(
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: DropdownButtonFormField<int>(
+                        initialValue: line.productId,
+                        decoration: const InputDecoration(labelText: 'Product'),
+                        items: widget.products
+                            .map(
+                              (product) => DropdownMenuItem(
+                                value: product.id,
+                                child: Text(
+                                  product.sku?.trim().isNotEmpty == true
+                                      ? '${product.name} · ${product.sku}'
+                                      : product.name,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            )
+                            .toList(),
+                        onChanged: (id) {
+                          final product = widget.products
+                              .where((item) => item.id == id)
+                              .firstOrNull;
+                          setState(() {
+                            line.productId = id;
+                            line.hsnController.text = product?.hsnCode ?? '';
+                            line.gstController.text = (product?.gstRate ?? 18)
+                                .toString();
+                          });
+                        },
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Remove item',
+                      onPressed: _lines.length == 1
+                          ? null
+                          : () => setState(() {
+                              _lines.removeAt(index).dispose();
+                            }),
+                      icon: const Icon(Icons.delete_outline),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      flex: 1,
+                      child: TextField(
+                        controller: line.quantityController,
+                        keyboardType: const TextInputType.numberWithOptions(
+                          decimal: true,
+                        ),
+                        decoration: const InputDecoration(
+                          label: Text(
+                            'Quantity',
+                            softWrap: false,
                             overflow: TextOverflow.ellipsis,
                           ),
                         ),
-                      )
-                      .toList(),
-                  onChanged: (id) {
-                    final product = widget.products
-                        .where((item) => item.id == id)
-                        .firstOrNull;
-                    setState(() {
-                      line.productId = id;
-                      line.hsnController.text = product?.hsnCode ?? '';
-                      line.gstController.text = (product?.gstRate ?? 18)
-                          .toString();
-                    });
-                  },
+                        onChanged: (_) => setState(() {}),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      flex: 1,
+                      child: TextField(
+                        controller: line.priceController,
+                        keyboardType: const TextInputType.numberWithOptions(
+                          decimal: true,
+                        ),
+                        decoration: const InputDecoration(
+                          label: Text(
+                            'Unit price',
+                            softWrap: false,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        onChanged: (_) => setState(() {}),
+                      ),
+                    ),
+                  ],
                 ),
-              ),
-              IconButton(
-                tooltip: 'Remove item',
-                onPressed: _lines.length == 1
-                    ? null
-                    : () => setState(() {
-                        _lines.removeAt(index).dispose();
-                      }),
-                icon: const Icon(Icons.delete_outline),
-              ),
-            ],
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      flex: 2,
+                      child: TextField(
+                        controller: line.hsnController,
+                        decoration: const InputDecoration(
+                          label: Text(
+                            'HSN/SAC',
+                            softWrap: false,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        onChanged: (_) => setState(() {}),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      flex: 1,
+                      child: TextField(
+                        controller: line.gstController,
+                        keyboardType: const TextInputType.numberWithOptions(
+                          decimal: true,
+                        ),
+                        decoration: const InputDecoration(
+                          label: Text(
+                            'GST %',
+                            softWrap: false,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        onChanged: (_) => setState(() {}),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      flex: 1,
+                      child: TextField(
+                        controller: line.discountController,
+                        keyboardType: const TextInputType.numberWithOptions(
+                          decimal: true,
+                        ),
+                        decoration: const InputDecoration(
+                          label: Text(
+                            'Disc %',
+                            softWrap: false,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        onChanged: (_) => setState(() {}),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: line.quantityController,
-                  keyboardType: const TextInputType.numberWithOptions(
-                    decimal: true,
-                  ),
-                  decoration: const InputDecoration(labelText: 'Quantity'),
-                  onChanged: (_) => setState(() {}),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: TextField(
-                  controller: line.priceController,
-                  keyboardType: const TextInputType.numberWithOptions(
-                    decimal: true,
-                  ),
-                  decoration: const InputDecoration(labelText: 'Unit price'),
-                  onChanged: (_) => setState(() {}),
-                ),
-              ),
-            ],
-          ),
-          Row(
-            children: [
-              Expanded(
-                flex: 2,
-                child: TextField(
-                  controller: line.hsnController,
-                  decoration: const InputDecoration(labelText: 'HSN/SAC'),
-                  onChanged: (_) => setState(() {}),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: TextField(
-                  controller: line.gstController,
-                  keyboardType: const TextInputType.numberWithOptions(
-                    decimal: true,
-                  ),
-                  decoration: const InputDecoration(labelText: 'GST %'),
-                  onChanged: (_) => setState(() {}),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: TextField(
-                  controller: line.discountController,
-                  keyboardType: const TextInputType.numberWithOptions(
-                    decimal: true,
-                  ),
-                  decoration: const InputDecoration(labelText: 'Disc %'),
-                  onChanged: (_) => setState(() {}),
-                ),
-              ),
-            ],
-          ),
+          const SizedBox(height: 8),
           Align(
             alignment: Alignment.centerRight,
-            child: Text(formatCurrency(line.total)),
+            child: Text(
+              formatCurrency(line.total),
+              textAlign: TextAlign.right,
+              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                fontWeight: FontWeight.w700,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
           ),
         ],
       ),
@@ -1291,6 +1436,32 @@ class _MoneyLabel extends StatelessWidget {
           formatCurrency(amount),
           style: Theme.of(context).textTheme.bodyMedium
               ?.copyWith(fontWeight: FontWeight.w600),
+        ),
+      ],
+    );
+  }
+}
+
+class _EditBillSummaryRow extends StatelessWidget {
+  const _EditBillSummaryRow({required this.label, required this.amount});
+
+  final String label;
+  final double amount;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Expanded(
+          child: Text(label, style: Theme.of(context).textTheme.bodyMedium),
+        ),
+        Text(
+          formatCurrency(amount),
+          textAlign: TextAlign.right,
+          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+            fontWeight: FontWeight.w700,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
         ),
       ],
     );

@@ -42,6 +42,12 @@ class PartyLedgerDetailScreen extends ConsumerWidget {
             tooltip: 'Edit party',
             icon: const Icon(Icons.edit_outlined),
           ),
+          IconButton(
+            onPressed: () => _deleteParty(context, ref, currentParty),
+            tooltip: 'Delete ${currentParty.name}',
+            icon: const Icon(Icons.delete_outline),
+            color: Theme.of(context).colorScheme.error,
+          ),
         ],
       ),
       body: ledger.when(
@@ -192,17 +198,28 @@ class PartyLedgerDetailScreen extends ConsumerWidget {
     WidgetRef ref,
     PartySummary currentParty,
   ) async {
-    final updated = await showModalBottomSheet<bool>(
+    final result = await showModalBottomSheet<PartyFormResult>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
       builder: (context) => PartyFormSheet(party: currentParty),
     );
-    if (updated == true && context.mounted) {
+    if (result == PartyFormResult.deleted && context.mounted) {
+      Navigator.of(context).pop();
+    } else if (result == PartyFormResult.updated && context.mounted) {
       ref.invalidate(partiesProvider);
       ref.invalidate(partyLedgerProvider(party.id));
       ref.invalidate(billsProvider);
     }
+  }
+
+  Future<void> _deleteParty(
+    BuildContext context,
+    WidgetRef ref,
+    PartySummary currentParty,
+  ) async {
+    final deleted = await confirmAndDeleteParty(context, ref, currentParty);
+    if (deleted && context.mounted) Navigator.of(context).pop();
   }
 
   Future<void> _editEntry(

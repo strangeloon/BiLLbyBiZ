@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS public.parties (
   gstin text,
   udyam_no text,
   opening_balance double precision NOT NULL DEFAULT 0,
+  is_active boolean NOT NULL DEFAULT true,
   updated_at timestamptz NOT NULL,
   sync_status text NOT NULL DEFAULT 'synced'
     CHECK (sync_status IN ('pending', 'synced')),
@@ -54,6 +55,7 @@ CREATE TABLE IF NOT EXISTS public.customer_prices (
   product_origin_device_id uuid NOT NULL,
   custom_price double precision NOT NULL CHECK (custom_price >= 0),
   updated_at timestamptz NOT NULL,
+  is_deleted boolean NOT NULL DEFAULT false,
   sync_status text NOT NULL DEFAULT 'synced'
     CHECK (sync_status IN ('pending', 'synced')),
   synced_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
@@ -96,6 +98,7 @@ CREATE TABLE IF NOT EXISTS public.bills (
   total_qty double precision NOT NULL DEFAULT 0,
   updated_at timestamptz NOT NULL,
   is_deleted boolean NOT NULL DEFAULT false,
+  is_active boolean NOT NULL DEFAULT true,
   sync_status text NOT NULL DEFAULT 'synced'
     CHECK (sync_status IN ('pending', 'synced')),
   synced_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
@@ -166,10 +169,13 @@ ALTER TABLE public.parties
   ADD COLUMN IF NOT EXISTS state_name text,
   ADD COLUMN IF NOT EXISTS state_code text,
   ADD COLUMN IF NOT EXISTS gstin text,
-  ADD COLUMN IF NOT EXISTS udyam_no text;
+  ADD COLUMN IF NOT EXISTS udyam_no text,
+  ADD COLUMN IF NOT EXISTS is_active boolean NOT NULL DEFAULT true;
 ALTER TABLE public.products
   ADD COLUMN IF NOT EXISTS hsn_code text,
   ADD COLUMN IF NOT EXISTS gst_rate double precision NOT NULL DEFAULT 18.0;
+ALTER TABLE public.customer_prices
+  ADD COLUMN IF NOT EXISTS is_deleted boolean NOT NULL DEFAULT false;
 ALTER TABLE public.bills
   ADD COLUMN IF NOT EXISTS delivery_note text,
   ADD COLUMN IF NOT EXISTS payment_terms text,
@@ -186,7 +192,8 @@ ALTER TABLE public.bills
   ADD COLUMN IF NOT EXISTS cgst_amount double precision NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS sgst_amount double precision NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS round_off double precision NOT NULL DEFAULT 0,
-  ADD COLUMN IF NOT EXISTS total_qty double precision NOT NULL DEFAULT 0;
+  ADD COLUMN IF NOT EXISTS total_qty double precision NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS is_active boolean NOT NULL DEFAULT true;
 ALTER TABLE public.bill_items
   ADD COLUMN IF NOT EXISTS hsn_code text,
   ADD COLUMN IF NOT EXISTS gst_rate double precision NOT NULL DEFAULT 0,
